@@ -1,7 +1,7 @@
 // InfoPanel.qml — bottom info bar and collapsible details drawer under the 3D viewport.
-// Shows dimensions, triangle count, volume, clickable #tags with overflow "+N" badge so
-// nothing clips at ~500–600 px viewport width, and a fixed-width right action group
-// (Rename [phase 2 disabled], Favorite ★, Trash [phase 2 disabled], Details toggle).
+// Shows dimensions, triangle count, volume, clickable #tags with overflow "+N" badge
+// (shown only after at least one visible tag), clipped middle container so tags/health
+// never overlap the right-hand action group (Rename, Favorite ★, Trash, Details toggle).
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
@@ -46,23 +46,32 @@ Rectangle {
     readonly property var allTags: hasEntry && entry.tags ? entry.tags : []
     readonly property var allHealth: hasEntry && entry.health ? entry.health : []
 
-    // Calculate how many tags fit cleanly into tagsContainer.width without clipping,
-    // reserving space for a "+N" badge when not all tags fit.
+    // Calculate how many tags fit cleanly into tagsContainer.width alongside the health pill.
+    // Always allow at least 1 visible tag when space permits (> 44 px), and only show "+N"
+    // after at least one tag is visible.
     readonly property int fittingTagCount: {
-        const avail = Math.max(0, tagsContainer.width - (healthBadge.visible ? healthBadge.width + 6 : 0))
         const list = root.allTags
-        if (!list || list.length === 0 || avail < 36)
+        if (!list || list.length === 0)
             return 0
+        const healthReserve = healthBadge.visible ? (healthBadge.width + 6) : 0
+        const avail = Math.max(0, tagsContainer.width - healthReserve)
+        if (avail < 44)
+            return 0
+
         var used = 0
         var count = 0
         for (var i = 0; i < list.length; ++i) {
-            const labelLen = Math.min(String(list[i]).length, 16)
-            const estWidth = labelLen * 6.8 + 18
+            const labelLen = Math.min(String(list[i]).length, 14)
+            const estWidth = Math.min(110, labelLen * 6.5 + 16)
             const remainingAfter = list.length - (i + 1)
-            const reserveOverflow = remainingAfter > 0 ? 32 : 0
+            const reserveOverflow = remainingAfter > 0 ? 30 : 0
             if (used + estWidth + reserveOverflow <= avail) {
                 used += estWidth + 4
                 count++
+            } else if (count === 0 && avail >= 52) {
+                // Ensure the first tag is shown (elided to fit) rather than a bare "+1".
+                count = 1
+                break
             } else {
                 break
             }
@@ -71,7 +80,7 @@ Rectangle {
     }
 
     readonly property var visibleTags: allTags.slice(0, fittingTagCount)
-    readonly property int hiddenTagCount: Math.max(0, allTags.length - fittingTagCount)
+    readonly property int hiddenTagCount: fittingTagCount > 0 ? Math.max(0, allTags.length - fittingTagCount) : 0
 
     function number(v, decimals) {
         translator.language
@@ -127,7 +136,7 @@ Rectangle {
                                    .arg(root.number(s.y, 0))
                                    .arg(root.number(s.z, 0)))
                         parts.push(root.number(root.mesh.triangles, 0) + " △")
-                        if (root.mesh.volume > 0 && root.width >= 620)
+                        if (root.mesh.volume > 0 && root.width >= 660)
                             parts.push(qsTr("%1 cm³").arg(root.number(root.mesh.volume / 1000, 1)))
                     } else if (root.hasEntry && root.entry.triangles >= 0) {
                         parts.push(root.number(root.entry.triangles, 0) + " △")
@@ -138,12 +147,13 @@ Rectangle {
                 }
             }
 
-            // Remaining middle width: unclipped tags + "+N" overflow badge + health badge
+            // Clipped middle area: visible tags + "+N" overflow badge + health badge
             Item {
                 id: tagsContainer
                 Layout.fillWidth: true
-                Layout.minimumWidth: 40
+                Layout.minimumWidth: 20
                 height: 22
+                clip: true
 
                 Row {
                     anchors.left: parent.left
@@ -153,8 +163,9 @@ Rectangle {
                     Repeater {
                         model: root.visibleTags
                         delegate: Rectangle {
+                            readonly property real maxFirstTagW: Math.max(44, tagsContainer.width - (healthBadge.visible ? healthBadge.width + 6 : 0) - (root.hiddenTagCount > 0 ? 32 : 0))
                             height: 20
-                            width: Math.min(124, tagText.implicitWidth + 10)
+                            width: Math.min(110, maxFirstTagW, tagText.implicitWidth + 10)
                             radius: Math.min(3, theme.radius)
                             color: tagMouse.containsMouse ? "#282832" : "#1c1c22"
                             border.color: tagMouse.containsMouse ? theme.accent : "#26262c"
@@ -183,7 +194,7 @@ Rectangle {
                         }
                     }
 
-                    // Overflow "+N" tag counter pill (click opens Details drawer)
+                    // Overflow "+N" tag counter pill (only shown when at least 1 tag is visible)
                     Rectangle {
                         visible: root.hiddenTagCount > 0
                         height: 20
@@ -217,7 +228,7 @@ Rectangle {
                         id: healthBadge
                         visible: root.allHealth.length > 0
                         height: 20
-                        width: healthText.implicitWidth + 10
+                        width: Math.min(148, healthText.implicitWidth + 10)
                         radius: Math.min(3, theme.radius)
                         color: "#291c14"
                         border.color: "#f59e0b"
@@ -225,10 +236,15 @@ Rectangle {
 
                         Text {
                             id: healthText
-                            anchors.centerIn: parent
-                            text: "⚠ " + (root.allHealth.length === 1 ? root.allHealth[0] : root.allHealth.length)
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.leftMargin: 5
+                            anchors.rightMargin: 5
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: "⚠ " + (root.allHealth.length === 1 && root.width >= 580 ? root.allHealth[0] : root.allHealth.length)
                             font.pixelSize: 11
                             color: "#f59e0b"
+                            elide: Text.ElideRight
                         }
                     }
                 }
@@ -237,6 +253,7 @@ Rectangle {
             // Fixed-width right-side action group: Rename · ★ · 🗑 · Details
             RowLayout {
                 Layout.fillWidth: false
+                Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
                 spacing: 2
 
                 ToolButton {

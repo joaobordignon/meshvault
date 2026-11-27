@@ -1,5 +1,6 @@
 {
   "%n files": {"one": "%n file", "other": "%n files"},
   "%n results": {"one": "%n result", "other": "%n results"},
+  "%n thumbnail cached": {"one": "%n thumbnail cached", "other": "%n thumbnails cached"},
   "%n triangles": {"one": "%n triangle", "other": "%n triangles"}
 }

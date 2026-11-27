@@ -702,8 +702,11 @@ ApplicationWindow {
 
                 // RIGHT: Toolbar + 3D Viewport + Info Bar
                 Item {
+                    id: viewportPaneContainer
                     SplitView.fillWidth: true
                     SplitView.minimumWidth: 320
+
+                    readonly property bool compactToolbar: width < 640
 
                     ColumnLayout {
                         anchors.fill: parent
@@ -721,7 +724,7 @@ ApplicationWindow {
                                 anchors.rightMargin: 10
                                 spacing: 6
 
-                                // Left group: View toggles (Wireframe & Grid) with checked accent text + bottom accent indicator
+                                // Left group: View toggles (Wireframe & Grid); collapse to icon-only under 640 px viewport width
                                 ToolButton {
                                     flat: true
                                     checkable: true
@@ -733,7 +736,7 @@ ApplicationWindow {
                                     onClicked: viewerPane.toggleWireframe()
                                     contentItem: Text {
                                         leftPadding: 8; rightPadding: 8
-                                        text: "△ " + qsTr("Wireframe")
+                                        text: viewportPaneContainer.compactToolbar ? "△" : ("△ " + qsTr("Wireframe"))
                                         font.pixelSize: 11
                                         font.bold: viewerPane.wireframe
                                         color: viewerPane.wireframe ? theme.accent : (parent.hovered ? "#dcdce2" : "#8a8a94")
@@ -749,8 +752,8 @@ ApplicationWindow {
                                             anchors.left: parent.left
                                             anchors.right: parent.right
                                             anchors.bottom: parent.bottom
-                                            anchors.leftMargin: 6
-                                            anchors.rightMargin: 6
+                                            anchors.leftMargin: 5
+                                            anchors.rightMargin: 5
                                             height: 2
                                             visible: viewerPane.wireframe
                                             color: theme.accent
@@ -769,7 +772,7 @@ ApplicationWindow {
                                     onClicked: viewerPane.toggleGrid()
                                     contentItem: Text {
                                         leftPadding: 8; rightPadding: 8
-                                        text: "# " + qsTr("Grid")
+                                        text: viewportPaneContainer.compactToolbar ? "#" : ("# " + qsTr("Grid"))
                                         font.pixelSize: 11
                                         font.bold: viewerPane.gridVisible
                                         color: viewerPane.gridVisible ? theme.accent : (parent.hovered ? "#dcdce2" : "#8a8a94")
@@ -785,8 +788,8 @@ ApplicationWindow {
                                             anchors.left: parent.left
                                             anchors.right: parent.right
                                             anchors.bottom: parent.bottom
-                                            anchors.leftMargin: 6
-                                            anchors.rightMargin: 6
+                                            anchors.leftMargin: 5
+                                            anchors.rightMargin: 5
                                             height: 2
                                             visible: viewerPane.gridVisible
                                             color: theme.accent
@@ -848,51 +851,136 @@ ApplicationWindow {
                                 }
 
                                 // Secondary actions: [Open with ▾] and [Share ▾]
+                                // Under 640 px viewport width, collapse to compact "▾" icon buttons with ToolTips.
                                 ToolButton {
                                     id: openWithButton
                                     flat: true
                                     implicitHeight: 26
                                     enabled: root.currentPath !== ""
                                     property var appsList: []
+                                    ToolTip.visible: hovered
+                                    ToolTip.text: qsTr("Open with") + " (Shift+O)"
 
                                     function openMenu() {
                                         appsList = launcher.openWithApps(root.currentPath)
-                                        openWithMenu.open()
+                                        openWithPopup.open()
                                     }
 
-                                    onClicked: openMenu()
+                                    onClicked: {
+                                        if (openWithPopup.opened)
+                                            openWithPopup.close()
+                                        else
+                                            openMenu()
+                                    }
                                     contentItem: Text {
                                         leftPadding: 8; rightPadding: 8
-                                        text: qsTr("Open with") + " ▾"
+                                        text: viewportPaneContainer.compactToolbar ? "▾" : (qsTr("Open with") + " ▾")
                                         font.pixelSize: 12
                                         color: parent.enabled ? (parent.hovered ? "#ffffff" : "#dcdce2") : "#55555c"
                                         verticalAlignment: Text.AlignVCenter
                                     }
                                     background: Rectangle {
                                         radius: Math.min(3, theme.radius)
-                                        color: openWithMenu.opened ? "#22222b" : (parent.hovered ? "#22222b" : "#18181e")
-                                        border.color: openWithMenu.opened ? theme.accent : "#26262c"
+                                        color: openWithPopup.opened ? "#22222b" : (parent.hovered ? "#22222b" : "#18181e")
+                                        border.color: openWithPopup.opened ? theme.accent : "#26262c"
                                         border.width: 1
                                     }
 
-                                    Menu {
-                                        id: openWithMenu
-                                        y: openWithButton.height + 2
-                                        Material.roundedScale: theme.radius
+                                    Popup {
+                                        id: openWithPopup
+                                        x: Math.min(0, openWithButton.width - width)
+                                        y: openWithButton.height + 4
+                                        width: 196
+                                        padding: 4
+                                        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
 
-                                        Repeater {
-                                            model: openWithButton.appsList
-                                            delegate: MenuItem {
-                                                text: modelData.name ? modelData.name : modelData.id
-                                                onTriggered: launcher.openWith(modelData.id, root.currentPath)
+                                        background: Rectangle {
+                                            color: "#1b1b20"
+                                            border.color: "#2c2c34"
+                                            border.width: 1
+                                            radius: Math.min(6, theme.radius)
+
+                                            // Subtle drop shadow frame behind menu
+                                            Rectangle {
+                                                z: -1
+                                                anchors.fill: parent
+                                                anchors.topMargin: 2
+                                                anchors.bottomMargin: -3
+                                                anchors.leftMargin: -1
+                                                anchors.rightMargin: -1
+                                                radius: parent.radius + 1
+                                                color: "#66000000"
                                             }
                                         }
 
-                                        MenuItem {
-                                            visible: openWithButton.appsList.length === 0
-                                            height: visible ? implicitHeight : 0
-                                            enabled: false
-                                            text: qsTr("No compatible apps found")
+                                        contentItem: ColumnLayout {
+                                            spacing: 2
+
+                                            Repeater {
+                                                model: openWithButton.appsList
+                                                delegate: Rectangle {
+                                                    Layout.fillWidth: true
+                                                    height: 32
+                                                    radius: Math.min(4, theme.radius)
+                                                    color: appRowMouse.containsMouse ? "#282832" : "transparent"
+
+                                                    readonly property bool hasFileIcon: modelData.icon !== undefined &&
+                                                                                        String(modelData.icon).startsWith("/")
+
+                                                    RowLayout {
+                                                        anchors.fill: parent
+                                                        anchors.leftMargin: 10
+                                                        anchors.rightMargin: 10
+                                                        spacing: 8
+
+                                                        Image {
+                                                            visible: parent.parent.hasFileIcon && status === Image.Ready
+                                                            source: parent.parent.hasFileIcon ? ("file://" + modelData.icon) : ""
+                                                            Layout.preferredWidth: 16
+                                                            Layout.preferredHeight: 16
+                                                            sourceSize: Qt.size(32, 32)
+                                                            fillMode: Image.PreserveAspectFit
+                                                        }
+
+                                                        Text {
+                                                            Layout.fillWidth: true
+                                                            text: modelData.name ? modelData.name : modelData.id
+                                                            font.pixelSize: 12
+                                                            color: appRowMouse.containsMouse ? "#ffffff" : "#dcdce2"
+                                                            elide: Text.ElideRight
+                                                            verticalAlignment: Text.AlignVCenter
+                                                        }
+                                                    }
+
+                                                    MouseArea {
+                                                        id: appRowMouse
+                                                        anchors.fill: parent
+                                                        hoverEnabled: true
+                                                        onClicked: {
+                                                            openWithPopup.close()
+                                                            launcher.openWith(modelData.id, root.currentPath)
+                                                        }
+                                                    }
+                                                }
+                                            }
+
+                                            Rectangle {
+                                                visible: openWithButton.appsList.length === 0
+                                                Layout.fillWidth: true
+                                                height: 32
+                                                color: "transparent"
+
+                                                Text {
+                                                    anchors.fill: parent
+                                                    anchors.leftMargin: 10
+                                                    anchors.rightMargin: 10
+                                                    verticalAlignment: Text.AlignVCenter
+                                                    text: qsTr("No compatible apps found")
+                                                    font.pixelSize: 12
+                                                    color: "#8a8a94"
+                                                    elide: Text.ElideRight
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -902,37 +990,110 @@ ApplicationWindow {
                                     flat: true
                                     implicitHeight: 26
                                     enabled: root.currentPath !== ""
-                                    onClicked: shareMenu.open()
+                                    ToolTip.visible: hovered
+                                    ToolTip.text: qsTr("Share")
+                                    onClicked: {
+                                        if (sharePopup.opened)
+                                            sharePopup.close()
+                                        else
+                                            sharePopup.open()
+                                    }
                                     contentItem: Text {
                                         leftPadding: 8; rightPadding: 8
-                                        text: qsTr("Share") + " ▾"
+                                        text: viewportPaneContainer.compactToolbar ? "⋯ ▾" : (qsTr("Share") + " ▾")
                                         font.pixelSize: 12
                                         color: parent.enabled ? (parent.hovered ? "#ffffff" : "#dcdce2") : "#55555c"
                                         verticalAlignment: Text.AlignVCenter
                                     }
                                     background: Rectangle {
                                         radius: Math.min(3, theme.radius)
-                                        color: shareMenu.opened ? "#22222b" : (parent.hovered ? "#22222b" : "#18181e")
-                                        border.color: shareMenu.opened ? theme.accent : "#26262c"
+                                        color: sharePopup.opened ? "#22222b" : (parent.hovered ? "#22222b" : "#18181e")
+                                        border.color: sharePopup.opened ? theme.accent : "#26262c"
                                         border.width: 1
                                     }
 
-                                    Menu {
-                                        id: shareMenu
-                                        y: shareButton.height + 2
-                                        Material.roundedScale: theme.radius
+                                    Popup {
+                                        id: sharePopup
+                                        x: Math.min(0, shareButton.width - width)
+                                        y: shareButton.height + 4
+                                        width: 236
+                                        padding: 4
+                                        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
 
-                                        MenuItem {
-                                            text: qsTr("Copy path") + "   (Ctrl+C)"
-                                            onTriggered: root.copyPathToClipboard()
+                                        background: Rectangle {
+                                            color: "#1b1b20"
+                                            border.color: "#2c2c34"
+                                            border.width: 1
+                                            radius: Math.min(6, theme.radius)
+
+                                            Rectangle {
+                                                z: -1
+                                                anchors.fill: parent
+                                                anchors.topMargin: 2
+                                                anchors.bottomMargin: -3
+                                                anchors.leftMargin: -1
+                                                anchors.rightMargin: -1
+                                                radius: parent.radius + 1
+                                                color: "#66000000"
+                                            }
                                         }
-                                        MenuItem {
-                                            text: qsTr("Copy for AI agent") + "   (Ctrl+Shift+C)"
-                                            onTriggered: root.copyForAiAgent()
-                                        }
-                                        MenuItem {
-                                            text: qsTr("Show in folder")
-                                            onTriggered: launcher.send("folder", root.currentPath)
+
+                                        contentItem: ColumnLayout {
+                                            spacing: 2
+
+                                            Repeater {
+                                                model: [
+                                                    { label: qsTr("Copy path"), shortcut: "Ctrl+C", action: "copyPath" },
+                                                    { label: qsTr("Copy for AI agent"), shortcut: "Ctrl+Shift+C", action: "copyAi" },
+                                                    { label: qsTr("Show in folder"), shortcut: "", action: "showFolder" }
+                                                ]
+                                                delegate: Rectangle {
+                                                    Layout.fillWidth: true
+                                                    height: 32
+                                                    radius: Math.min(4, theme.radius)
+                                                    color: shareRowMouse.containsMouse ? "#282832" : "transparent"
+
+                                                    RowLayout {
+                                                        anchors.fill: parent
+                                                        anchors.leftMargin: 10
+                                                        anchors.rightMargin: 10
+                                                        spacing: 8
+
+                                                        Text {
+                                                            Layout.fillWidth: true
+                                                            text: modelData.label
+                                                            font.pixelSize: 12
+                                                            color: shareRowMouse.containsMouse ? "#ffffff" : "#dcdce2"
+                                                            elide: Text.ElideRight
+                                                            verticalAlignment: Text.AlignVCenter
+                                                        }
+
+                                                        Text {
+                                                            visible: modelData.shortcut !== ""
+                                                            text: modelData.shortcut
+                                                            font.family: "JetBrainsMono Nerd Font"
+                                                            font.pixelSize: 10
+                                                            color: "#8a8a94"
+                                                            verticalAlignment: Text.AlignVCenter
+                                                        }
+                                                    }
+
+                                                    MouseArea {
+                                                        id: shareRowMouse
+                                                        anchors.fill: parent
+                                                        hoverEnabled: true
+                                                        onClicked: {
+                                                            sharePopup.close()
+                                                            if (modelData.action === "copyPath")
+                                                                root.copyPathToClipboard()
+                                                            else if (modelData.action === "copyAi")
+                                                                root.copyForAiAgent()
+                                                            else if (modelData.action === "showFolder")
+                                                                launcher.send("folder", root.currentPath)
+                                                        }
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -952,6 +1113,45 @@ ApplicationWindow {
                             Layout.fillWidth: true
                             Layout.fillHeight: true
                             source: root.currentPath
+
+                            // Toast centered horizontally over the 3D viewport, above the info line, fading out after 1.5 s
+                            Rectangle {
+                                id: toast
+                                property string text: ""
+                                anchors.bottom: parent.bottom
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                anchors.bottomMargin: 14
+                                width: Math.max(120, toastLabel.implicitWidth + 28)
+                                height: 32
+                                color: "#1b1b20"
+                                radius: Math.min(4, theme.radius)
+                                border.color: theme.accent
+                                border.width: 1
+                                visible: opacity > 0
+                                opacity: 0
+                                Behavior on opacity { NumberAnimation { duration: 160 } }
+
+                                Text {
+                                    id: toastLabel
+                                    anchors.centerIn: parent
+                                    text: toast.text
+                                    color: "#dcdce2"
+                                    font.pixelSize: 12
+                                }
+
+                                Timer {
+                                    id: toastTimer
+                                    interval: 1500
+                                    repeat: false
+                                    triggeredOnStart: false
+                                    onTriggered: toast.opacity = 0
+                                }
+
+                                function open() {
+                                    opacity = 1
+                                    toastTimer.restart()
+                                }
+                            }
                         }
 
                         // --- Bottom Info Bar + Collapsible Details Drawer ---
@@ -1388,45 +1588,6 @@ ApplicationWindow {
         target: launcher
         function onFailed(message) {
             root.showToast(message)
-        }
-    }
-
-    Rectangle {
-        id: toast
-        property string text: ""
-        anchors.bottom: parent.bottom
-        anchors.horizontalCenter: parent.horizontalCenter
-        anchors.bottomMargin: 44
-        width: Math.max(160, toastLabel.implicitWidth + 32)
-        height: 36
-        color: "#1a1a22"
-        radius: Math.min(4, theme.radius)
-        border.color: theme.accent
-        border.width: 1
-        visible: false
-        opacity: 0
-        Behavior on opacity { NumberAnimation { duration: 160 } }
-
-        Text {
-            id: toastLabel
-            anchors.centerIn: parent
-            text: toast.text
-            color: "#dcdce2"
-            font.pixelSize: 12
-        }
-
-        Timer {
-            id: toastTimer
-            interval: 2500
-            repeat: false
-            triggeredOnStart: false
-            onTriggered: toast.visible = false
-        }
-
-        function open() {
-            visible = true
-            opacity = 1
-            toastTimer.restart()
         }
     }
 }
