@@ -3,3 +3,4 @@
 /pkgbuild/src/
 /pkgbuild/meshvault/
 *.pkg.tar.*
+/.briefs/

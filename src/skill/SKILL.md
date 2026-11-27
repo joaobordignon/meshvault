@@ -1,1 +1,48 @@
-# meshvault skill (STUB — agy writes)
+---
+name: meshvault
+description: >
+  Inspect, scan, search, and open local 3D mesh files (STL, 3MF, OBJ) using the
+  meshvault CLI and desktop app. Use when asked to inspect mesh dimensions,
+  triangle count, volume, manifold status, health warnings, or search the user's
+  local 3D print library.
+---
+
+# MeshVault CLI Skill
+
+`meshvault` indexes and inspects 3D print files (`stl`, `3mf`, `obj`) locally.
+All headless commands run without a display and support `--json` for structured
+output.
+
+## Commands
+
+### Inspect a single mesh file
+```sh
+meshvault info <file> [--json]
+```
+Returns bounding box dimensions (mm), triangle count, volume ($\text{mm}^3$),
+manifold check, inferred category/tags, and health flags (`empty or unreadable`,
+`high triangle count`, `tiny volume`, `non-manifold edges`, `maybe inches`,
+`maybe metres`, `too large to inspect`).
+
+### Scan directories and update the library index
+```sh
+meshvault scan [dir...] [--json]
+```
+Scans configured directories (plus any directories passed on the command line),
+persists the updated index to `~/.local/share/meshvault/library.json`, and
+prints the indexed entries.
+
+### Search or list the indexed library
+```sh
+meshvault list [query] [--json]
+```
+- Pass free-text terms (e.g. `meshvault list bracket gear --json`) to match
+  against filename, category, tags, and path.
+- Pass a smart view name (`:favorites`, `:recent`, `:duplicates`, `:unhealthy`)
+  to filter by smart view.
+
+### Open in the desktop 3D viewer
+```sh
+meshvault open [file]
+```
+Launches the native MeshVault window (optionally focused on `file`).

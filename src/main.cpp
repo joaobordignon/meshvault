@@ -6,6 +6,8 @@
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickStyle>
+#include <QQuickWindow>
+#include <QTimer>
 #include <QUrl>
 
 #include "cli.h"
@@ -62,6 +64,19 @@ int main(int argc, char *argv[]) {
     engine.load(QUrl("qrc:/Main.qml"));
     if (engine.rootObjects().isEmpty())
         return 1;
+
+    // Development aid for QA and the README screenshot: grab the window after
+    // the scene settles, save it, and quit. Not used in normal runs.
+    const QString shot = qEnvironmentVariable("MESHVAULT_SCREENSHOT");
+    if (!shot.isEmpty()) {
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        const int delay = qEnvironmentVariableIntValue("MESHVAULT_SCREENSHOT_DELAY");
+        QTimer::singleShot(delay > 0 ? delay : 2500, &app, [window, shot] {
+            if (window)
+                window->grabWindow().save(shot);
+            QCoreApplication::quit();
+        });
+    }
 
     return app.exec();
 }
