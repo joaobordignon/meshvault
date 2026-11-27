@@ -150,7 +150,9 @@ QVector<LibraryEntry> scanDirectoriesWithProgress(const QStringList &dirs, int m
             // stats are computed afterwards in parallel. A file whose size and
             // modification time match the previous scan keeps its old stats.
             const auto old = previous ? previous->constFind(entry.path) : QHash<QString, LibraryEntry>::const_iterator();
-            if (previous && old != previous->constEnd() && old->size == entry.size && old->modified == entry.modified) {
+            // Entries without stats are retried, since a newer build may read them.
+            if (previous && old != previous->constEnd() && old->size == entry.size
+                && old->modified == entry.modified && old->triangles >= 0) {
                 entry.triangles = old->triangles;
                 entry.dims = old->dims;
                 entry.volumeMm3 = old->volumeMm3;
