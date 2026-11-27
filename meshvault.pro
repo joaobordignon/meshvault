@@ -8,6 +8,8 @@ HEADERS += \
     src/meshloader.h \
     src/meshgeometry.h \
     src/library.h \
+    src/thumbnailer.h \
+    src/searchquery.h \
     src/launcher.h \
     src/cli.h \
     src/theme.h \
@@ -18,6 +20,8 @@ SOURCES += \
     src/meshloader.cpp \
     src/meshgeometry.cpp \
     src/library.cpp \
+    src/thumbnailer.cpp \
+    src/searchquery.cpp \
     src/launcher.cpp \
     src/cli.cpp \
     src/theme.cpp \

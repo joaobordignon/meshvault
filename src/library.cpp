@@ -808,3 +808,10 @@ void Library::refilter() {
     endResetModel();
     emit countChanged();
 }
+
+// STUBS — v2 phase 1, codex implements.
+void Library::setSort(const QString &sort) { m_sort = sort; emit filterChanged(); }
+QVariantList Library::topTags(int) const { return {}; }
+int Library::viewCount(const QString &) const { return 0; }
+QString Library::agentSummary(const QString &path) const { return path; }
+QVariantMap Library::entry(const QString &) const { return {}; }

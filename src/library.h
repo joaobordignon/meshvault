@@ -39,6 +39,9 @@ class Library : public QAbstractListModel {
     // "" = all, a category name, or one of the smart folders:
     // ":favorites", ":recent", ":duplicates", ":unhealthy".
     Q_PROPERTY(QString view READ view WRITE setView NOTIFY filterChanged)
+    // v2: "name" (default), "modified", "size", "triangles"; prefix "-" for
+    // descending ("-modified" = newest first).
+    Q_PROPERTY(QString sort READ sort WRITE setSort NOTIFY filterChanged)
 
 public:
     enum Role {
@@ -77,6 +80,21 @@ public:
     Q_INVOKABLE int indexOf(const QString &path) const; // row in filtered view, -1
     Q_INVOKABLE QVariantMap get(int row) const;         // all roles by name
 
+    // --- v2 phase 1 (owned by codex) ---
+    // `filter` is now parsed with SearchQuery (docs/SPEC-v2.md syntax).
+    QString sort() const { return m_sort; }
+    void setSort(const QString &sort);
+    // Most used tags across the whole library: [{tag, count}], for the sidebar.
+    Q_INVOKABLE QVariantList topTags(int limit = 12) const;
+    // Entry count for a view ("" , ":favorites", ":recent", ":duplicates",
+    // ":unhealthy", or a category) ignoring the search text, for badges.
+    Q_INVOKABLE int viewCount(const QString &view) const;
+    // Short markdown block for pasting to an AI agent: absolute path,
+    // format, dims, triangles, volume, tags, category, health.
+    Q_INVOKABLE QString agentSummary(const QString &path) const;
+    // Entry by path regardless of filter (empty map if not indexed).
+    Q_INVOKABLE QVariantMap entry(const QString &path) const;
+
     // Synchronous building blocks, used by scan(), the CLI, and tests.
     static QVector<LibraryEntry> scanDirectories(const QStringList &dirs, int maxFiles = 8000);
     static QString categorize(const QString &path, QStringList *tags = nullptr);
@@ -101,7 +119,7 @@ private:
     QVector<LibraryEntry> m_entries;
     QVector<int> m_visible;       // indices into m_entries
     QStringList m_directories, m_recent;
-    QString m_filter, m_view, m_scanError;
+    QString m_filter, m_view, m_scanError, m_sort = "name";
     int m_scanned = 0;
     QFutureWatcher<QVector<LibraryEntry>> m_scan;
 };

@@ -105,3 +105,8 @@ bool Launcher::send(const QString &target, const QString &path) {
     emit failed(tr("%1 is not installed").arg(targetDisplayName(target)));
     return false;
 }
+
+// STUBS — v2 phase 1, codex implements.
+QVariantList Launcher::openWithApps(const QString &) const { return {}; }
+bool Launcher::openWith(const QString &, const QString &) { return false; }
+void Launcher::copyToClipboard(const QString &) {}

@@ -15,6 +15,7 @@
 #include "library.h"
 #include "meshgeometry.h"
 #include "theme.h"
+#include "thumbnailer.h"
 #include "translator.h"
 
 int main(int argc, char *argv[]) {
@@ -55,6 +56,7 @@ int main(int argc, char *argv[]) {
     qmlRegisterType<MeshGeometry>("MeshVault", 1, 0, "MeshGeometry");
 
     QQmlApplicationEngine engine;
+    engine.addImageProvider("thumbs", new ThumbnailProvider);
     QObject::connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);
     engine.rootContext()->setContextProperty("translator", &translator);
     engine.rootContext()->setContextProperty("theme", &theme);
