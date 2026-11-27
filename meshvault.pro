@@ -1,0 +1,26 @@
+QT += core gui gui-private qml quick quickcontrols2 quick3d concurrent dbus
+
+CONFIG += c++17 release
+TARGET = meshvault
+TEMPLATE = app
+
+HEADERS += \
+    src/meshloader.h \
+    src/meshgeometry.h \
+    src/library.h \
+    src/launcher.h \
+    src/cli.h \
+    src/theme.h \
+    src/translator.h
+
+SOURCES += \
+    src/main.cpp \
+    src/meshloader.cpp \
+    src/meshgeometry.cpp \
+    src/library.cpp \
+    src/launcher.cpp \
+    src/cli.cpp \
+    src/theme.cpp \
+    src/translator.cpp
+
+RESOURCES += src/resources.qrc

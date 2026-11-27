@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=MeshVault
+Comment=Browse and view your 3D print files
+Comment[pt_BR]=Navegue e visualize seus arquivos de impressão 3D
+Exec=meshvault %f
+Icon=meshvault
+Terminal=false
+Categories=Graphics;3DGraphics;Utility;
+MimeType=model/stl;model/3mf;model/obj;application/sla;
+StartupWMClass=meshvault
