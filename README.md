@@ -9,16 +9,21 @@ Arch package. No web server, no external accounts — everything stays local.
 ## What it does
 
 MeshVault scans folders you configure, indexes every mesh file it finds, and
-lets you browse, inspect, and send them to OrcaSlicer, FreeCAD, or Layerling
-from a single dark-themed window that follows Omarchy's accent color and
-rounding.
+lets you browse, inspect, and send them to OrcaSlicer, Layerling, Blender,
+FreeCAD, or any compatible 3D tool from a single dark-themed Explorer window
+that follows Omarchy's accent color and rounding.
 
-- **Library pane**: search, view selector (All / Favorites / Recent /
-  Duplicates / Needs attention / categories), file list with thumbnails,
-  dimensions, triangle count, and health warnings.
-- **3D viewer**: orbit/pan/zoom, wireframe toggle, grid floor, axis gizmo,
-  dimensions, volume, manifold check.
-- **Info panel**: metadata, category, tags, send-to buttons, favorite.
+- **Search & Advanced filter**: structured query syntax (`#tag`, `ext:3mf`,
+  `cat:mechanical`, `size<50`, `tri>100k`, `is:fav`, `is:dup`, `is:broken`,
+  `-word`) with an **Advanced ▾** popup that writes directly to the search bar.
+- **Smart-view sidebar**: Inbox, All, Favorites, Recent, Cleanup, Trash,
+  Online, and top tags with count badges.
+- **Thumbnail grid**: rendered CPU thumbnails, format badges, health dots,
+  resizable split pane, and adjustable card size (`Ctrl+=` / `Ctrl+-`).
+- **3D viewer & toolbar**: orbit/pan/zoom, wireframe toggle, grid floor,
+  pinned **Orca** and **Layerling** buttons, **Open with ▾** menu, **Share ▾**
+  menu (Copy path, Copy for AI agent, Show in folder), and a collapsible
+  details drawer.
 - **Headless CLI**: `meshvault info/scan/list --json` for agents and scripts.
 
 ## Install
@@ -49,20 +54,25 @@ Pass a mesh file to open it directly:
 | Key | Action |
 |-----|--------|
 | `?` | Show this help |
-| `Q` / `Ctrl+Q` | Quit |
-| `/` | Focus search |
-| `Esc` | Clear search / deselect |
-| `↑ ↓` / `J K` | Select previous / next |
+| `/` or `Ctrl+F` | Focus search |
+| `Esc` | Clear search / close overlay |
+| `← ↓ ↑ →` / `H J K` | Move in grid |
 | `Enter` / `Space` | Open selected in viewer |
+| `O` | Send to OrcaSlicer |
+| `L` | Send to Layerling |
+| `Shift+O` | Open with menu |
+| `Ctrl+C` | Copy path (when search not focused) |
+| `Ctrl+Shift+C` | Copy summary for AI agent |
 | `Z` | Reset camera view |
 | `W` | Toggle wireframe |
 | `G` | Toggle grid |
-| `I` | Toggle info panel |
+| `I` | Toggle details drawer |
 | `F` | Toggle favorite |
 | `R` | Rescan library |
-| `O` | Send to OrcaSlicer |
+| `Ctrl+=` / `Ctrl+-` | Adjust thumbnail card size |
+| `Q` / `Ctrl+Q` | Quit |
 
-Letter shortcuts are disabled while typing in the search field.
+Letter shortcuts are disabled while typing in search or filter fields.
 
 ## CLI usage
 

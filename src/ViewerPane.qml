@@ -155,6 +155,7 @@ Item {
         visible: meshGeometry.status === MeshGeometry.Error
         text: qsTr("Couldn't open this file: %1").arg(meshGeometry.error)
         color: "#ef4444"
+        font.pixelSize: 13
         wrapMode: Text.Wrap
         horizontalAlignment: Text.AlignHCenter
     }
@@ -163,41 +164,39 @@ Item {
         anchors.centerIn: parent
         visible: meshGeometry.status === MeshGeometry.Null
         text: qsTr("Pick a file from the library, or drop one here")
-        color: "#77777f"
+        color: "#8a8a94"
+        font.pixelSize: 13
     }
 
-    // Dimensions, bottom left, so size is readable without the info panel.
-    Label {
-        anchors { left: parent.left; bottom: parent.bottom; margins: 16 }
-        visible: root.ready
-        color: "#9a9aa2"
-        font.pixelSize: 12
-        text: {
-            translator.language
-            const s = meshGeometry.size
-            const f = v => Number(v).toLocaleString(Qt.locale(), 'f', 1)
-            return qsTr("%1 × %2 × %3 mm").arg(f(s.x)).arg(f(s.y)).arg(f(s.z))
-                 + (root.wireframe ? "  ·  " + qsTr("Wireframe") : "")
-        }
-    }
-
-    Row {
+    Rectangle {
         anchors { right: parent.right; bottom: parent.bottom; margins: 12 }
-        spacing: 8
         visible: root.ready
+        color: "#cc141417"
+        border.color: "#26262c"
+        border.width: 1
+        radius: Math.min(4, theme.radius)
+        width: zoomRow.implicitWidth + 16
+        height: 28
 
-        Label {
-            anchors.verticalCenter: parent.verticalCenter
-            text: qsTr("Zoom")
-            font.pixelSize: 12
-            color: "#77777f"
-        }
-        // Slider position is zoom on a log scale: 1 = framed, left = farther.
-        Slider {
-            id: zoomSlider
-            width: 140
-            from: -2; to: 3; value: 0
-            onMoved: camera.z = root.homeDistance / Math.pow(2, value)
+        Row {
+            id: zoomRow
+            anchors.centerIn: parent
+            spacing: 6
+
+            Label {
+                anchors.verticalCenter: parent.verticalCenter
+                text: qsTr("Zoom")
+                font.pixelSize: 11
+                color: "#8a8a94"
+            }
+            // Slider position is zoom on a log scale: 1 = framed, left = farther.
+            Slider {
+                id: zoomSlider
+                width: 110
+                height: 22
+                from: -2; to: 3; value: 0
+                onMoved: camera.z = root.homeDistance / Math.pow(2, value)
+            }
         }
     }
 

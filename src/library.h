@@ -8,6 +8,10 @@
 #include <QDateTime>
 #include <QFutureWatcher>
 #include <QStringList>
+#include <QThreadPool>
+
+#include <atomic>
+#include <memory>
 #include <QVector3D>
 
 struct LibraryEntry {
@@ -114,6 +118,8 @@ private:
     void load();
     void save() const;            // atomic: write beside, then rename
     void refilter();
+    void warmThumbnails();
+    void cancelThumbnailWarmup();
 
     QString m_dataDir;
     QVector<LibraryEntry> m_entries;
@@ -122,4 +128,6 @@ private:
     QString m_filter, m_view, m_scanError, m_sort = "name";
     int m_scanned = 0;
     QFutureWatcher<QVector<LibraryEntry>> m_scan;
+    QThreadPool m_thumbnailPool;
+    std::shared_ptr<std::atomic_bool> m_thumbnailCancel;
 };

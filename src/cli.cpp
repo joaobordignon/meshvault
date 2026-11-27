@@ -1,6 +1,8 @@
 #include "cli.h"
 #include "library.h"
+#include "launcher.h"
 #include "meshloader.h"
+#include "thumbnailer.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -13,6 +15,10 @@
 #include <QTextStream>
 
 namespace {
+
+QString tr(const char *message, const char *disambiguation = nullptr, int count = -1) {
+    return QCoreApplication::translate("MeshVaultCli", message, disambiguation, count);
+}
 
 QJsonObject entryToJson(const LibraryEntry &e) {
     QJsonObject obj;
@@ -39,6 +45,10 @@ void printHelp(QTextStream &out) {
         << "  meshvault info <file> [--json]    Inspect stats and health for one mesh\n"
         << "  meshvault scan [dir...] [--json]  Scan directories and update the library index\n"
         << "  meshvault list [query] [--json]   List indexed meshes matching optional query\n"
+        << "  meshvault thumb <file> [-o out.png] [--size N]  "
+        << tr("Render a thumbnail") << '\n'
+        << "  meshvault thumb --all [--size N]  " << tr("Cache thumbnails for indexed meshes") << '\n'
+        << "  meshvault apps <file> [--json]    " << tr("List apps that can open the mesh") << '\n'
         << "  meshvault skill install           Install the bundled agent skill\n"
         << "  meshvault --version               Print version\n"
         << "  meshvault help | --help           Show this help\n";
@@ -196,11 +206,9 @@ int handleList(const QStringList &args, bool jsonOutput, QTextStream &out) {
     }
 
     Library lib;
-    const QString query = queryParts.join(' ').trimmed();
-    if (query.startsWith(':'))
-        lib.setView(query);
-    else if (!query.isEmpty())
-        lib.setFilter(query);
+    if (!queryParts.isEmpty() && queryParts.first().trimmed().startsWith(':'))
+        lib.setView(queryParts.takeFirst().trimmed());
+    lib.setFilter(queryParts.join(' '));
 
     const int count = lib.rowCount();
     const QVector<LibraryEntry> all = lib.entries();
@@ -223,6 +231,107 @@ int handleList(const QStringList &args, bool jsonOutput, QTextStream &out) {
         out << QJsonDocument(arr).toJson(QJsonDocument::Indented);
     } else {
         printTable(out, visibleEntries);
+    }
+    return 0;
+}
+
+int handleThumb(const QStringList &args, QTextStream &out, QTextStream &err) {
+    QString input, output;
+    bool all = false;
+    int side = 256;
+    for (qsizetype i = 0; i < args.size(); ++i) {
+        const auto &arg = args.at(i);
+        if (arg == "--all") {
+            all = true;
+        } else if (arg == "-o" || arg == "--size") {
+            if (++i == args.size() || args.at(i).startsWith('-')) {
+                err << tr("Missing value for %1.").arg(arg) << '\n';
+                return 1;
+            }
+            if (arg == "-o") {
+                output = args.at(i);
+            } else {
+                bool ok;
+                side = args.at(i).toInt(&ok);
+                if (!ok || side <= 0) {
+                    err << tr("Thumbnail size must be a positive integer.") << '\n';
+                    return 1;
+                }
+            }
+        } else if (arg.startsWith('-') || !input.isEmpty()) {
+            err << tr("Unexpected argument: %1").arg(arg) << '\n';
+            return 1;
+        } else {
+            input = arg;
+        }
+    }
+    if (all) {
+        if (!input.isEmpty() || !output.isEmpty()) {
+            err << tr("--all cannot be combined with a mesh file or -o.") << '\n';
+            return 1;
+        }
+        int cached = 0;
+        bool failed = false;
+        const Library library;
+        for (const auto &entry : library.entries()) {
+            QString error;
+            if (Thumbnailer::thumbnail(entry.path, QSize(side, side), &error).isNull()) {
+                err << tr("%1: %2").arg(entry.path, error) << '\n';
+                failed = true;
+            } else {
+                ++cached;
+            }
+        }
+        out << tr(cached == 1 ? "%n thumbnail cached" : "%n thumbnails cached", nullptr, cached) << '\n';
+        return failed ? 1 : 0;
+    }
+    if (input.isEmpty()) {
+        err << tr("A mesh file is required.") << '\n';
+        return 1;
+    }
+
+    const QFileInfo inputInfo(input);
+    if (output.isEmpty())
+        output = inputInfo.completeBaseName() + QStringLiteral(".png");
+    const auto inputCanonical = inputInfo.canonicalFilePath();
+    if (!inputCanonical.isEmpty() && inputCanonical == QFileInfo(output).canonicalFilePath()) {
+        err << tr("The thumbnail output must differ from the source mesh.") << '\n';
+        return 1;
+    }
+
+    QString error;
+    const auto image = Thumbnailer::thumbnail(input, QSize(side, side), &error);
+    if (image.isNull()) {
+        err << error << '\n';
+        return 1;
+    }
+    QSaveFile destination(output);
+    if (!destination.open(QIODevice::WriteOnly) || !image.save(&destination, "PNG") || !destination.commit()) {
+        err << tr("Could not write thumbnail: %1").arg(output) << '\n';
+        return 1;
+    }
+    out << output << '\n';
+    return 0;
+}
+
+int handleApps(QStringList args, bool jsonOutput, QTextStream &out, QTextStream &err) {
+    args.removeAll(QStringLiteral("--json"));
+    if (args.isEmpty()) {
+        err << tr("A mesh file is required.") << '\n';
+        return 1;
+    }
+    if (args.size() != 1) {
+        err << tr("Unexpected argument: %1").arg(args.at(1)) << '\n';
+        return 1;
+    }
+    const auto apps = Launcher().openWithApps(args.first());
+    if (jsonOutput) {
+        out << QJsonDocument(QJsonArray::fromVariantList(apps)).toJson(QJsonDocument::Indented);
+    } else {
+        for (const auto &value : apps) {
+            const auto app = value.toMap();
+            out << app.value("name").toString() << '\t' << app.value("id").toString() << '\n';
+        }
     }
     return 0;
 }
@@ -269,7 +378,7 @@ int runCli(int argc, char *argv[]) {
         return -1;
 
     const QString cmd = QString::fromLocal8Bit(argv[1]);
-    if (cmd != "info" && cmd != "scan" && cmd != "list" && cmd != "skill"
+    if (cmd != "info" && cmd != "scan" && cmd != "list" && cmd != "thumb" && cmd != "apps" && cmd != "skill"
         && cmd != "help" && cmd != "--help" && cmd != "-h" && cmd != "--version" && cmd != "-v") {
         return -1;
     }
@@ -302,6 +411,10 @@ int runCli(int argc, char *argv[]) {
         return handleScan(tail, jsonOutput, out);
     if (cmd == "list")
         return handleList(tail, jsonOutput, out);
+    if (cmd == "thumb")
+        return handleThumb(tail, out, err);
+    if (cmd == "apps")
+        return handleApps(tail, jsonOutput, out, err);
     if (cmd == "skill")
         return handleSkill(tail, out, err);
 

@@ -1,5 +1,7 @@
 #include "library.h"
 #include "meshloader.h"
+#include "searchquery.h"
+#include "thumbnailer.h"
 
 #include <QCollator>
 #include <QCoreApplication>
@@ -7,9 +9,11 @@
 #include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
+#include <QGuiApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLocale>
 #include <QMap>
 #include <QPointer>
 #include <QRegularExpression>
@@ -20,6 +24,8 @@
 #include <QtConcurrent>
 #include <algorithm>
 #include <atomic>
+#include <limits>
+#include <utility>
 
 namespace {
 
@@ -72,6 +78,87 @@ constexpr CategoryRule kCategoryRules[] = {
     {"figure", "Toys"},
 };
 
+QVariant entryRole(const LibraryEntry &e, int role) {
+    using Role = Library;
+    switch (role) {
+    case Role::PathRole: return e.path;
+    case Role::NameRole: return e.name;
+    case Role::ExtRole: return e.ext;
+    case Role::CategoryRole: return e.category;
+    case Role::TagsRole: return e.tags;
+    case Role::SizeRole: return e.size;
+    case Role::ModifiedRole: return e.modified;
+    case Role::TrianglesRole: return e.triangles;
+    case Role::DimsRole: return e.dims;
+    case Role::VolumeRole: return e.volumeMm3;
+    case Role::ManifoldRole: return e.manifold;
+    case Role::DuplicateOfRole: return e.duplicateOf;
+    case Role::HealthRole: return e.health;
+    case Role::FavoriteRole: return e.favorite;
+    default: return {};
+    }
+}
+
+QVariantMap entryMap(const LibraryEntry &entry, const QHash<int, QByteArray> &roles) {
+    QVariantMap map;
+    for (auto it = roles.cbegin(); it != roles.cend(); ++it)
+        map.insert(QString::fromUtf8(it.value()), entryRole(entry, it.key()));
+    return map;
+}
+
+bool matchesView(const LibraryEntry &entry, const QString &view, const QStringList &recent) {
+    if (view == ":favorites")
+        return entry.favorite;
+    if (view == ":recent")
+        return recent.contains(entry.path);
+    if (view == ":duplicates")
+        return !entry.duplicateOf.isEmpty();
+    if (view == ":unhealthy")
+        return !entry.health.isEmpty();
+    if (view == ":cleanup")
+        return !entry.duplicateOf.isEmpty() || !entry.health.isEmpty();
+    if (view == ":trash" || view == ":online")
+        return false;
+    if (view.startsWith('#'))
+        return entry.tags.contains(view.mid(1), Qt::CaseInsensitive);
+    if (view.startsWith(":tag:"))
+        return entry.tags.contains(view.mid(5), Qt::CaseInsensitive);
+    return view.isEmpty() || view == ":all" || view == ":inbox"
+        || entry.category.compare(view, Qt::CaseInsensitive) == 0;
+}
+
+QCollator naturalCollator() {
+    // Qt's C-locale collator cannot sort numbers numerically.
+    const QLocale locale;
+    QCollator collator(locale.language() == QLocale::C ? QLocale(QLocale::English) : locale);
+    collator.setCaseSensitivity(Qt::CaseInsensitive);
+    collator.setNumericMode(true);
+    return collator;
+}
+
+QString markdownCode(QString value) {
+    value.replace(u'\n', u' ').replace(u'\r', u' ');
+    int ticks = 1;
+    while (value.contains(QString(ticks, u'`')))
+        ++ticks;
+    const QString fence(ticks, u'`');
+    if (ticks > 1 || value.startsWith(' ') || value.endsWith(' '))
+        return fence + u' ' + value + u' ' + fence;
+    return fence + value + fence;
+}
+
+QString markdownTitle(QString value) {
+    value.replace(u'\n', u' ').replace(u'\r', u' ');
+    static const QRegularExpression markup(QStringLiteral(R"([\\`*_{}\[\]()<>])"));
+    auto markers = markup.globalMatch(value);
+    QList<qsizetype> offsets;
+    while (markers.hasNext())
+        offsets.append(markers.next().capturedStart());
+    for (auto it = offsets.crbegin(); it != offsets.crend(); ++it)
+        value.insert(*it, u'\\');
+    return value;
+}
+
 QString normalizePath(const QString &pathOrUrl) {
     QString raw = pathOrUrl.trimmed();
     if (raw.startsWith("file://"))
@@ -92,6 +179,64 @@ bool shouldSkipDir(const QFileInfo &dirInfo) {
     return skipDirectoryNames().contains(name);
 }
 
+QString categorizePath(const QString &path, const QStringList &roots, QStringList *tags) {
+    const QFileInfo info(path);
+    const QString directory = QDir::cleanPath(info.absolutePath());
+    QString relative = directory;
+    qsizetype deepestRoot = -1;
+    for (const auto &root : roots) {
+        const auto prefix = root.endsWith('/') ? root : root + u'/';
+        if (root.size() <= deepestRoot)
+            continue;
+        if (directory == root || directory.startsWith(prefix)) {
+            relative = directory == root ? QString() : directory.mid(prefix.size());
+            deepestRoot = root.size();
+        }
+    }
+
+    auto folders = relative.split('/', Qt::SkipEmptyParts);
+    // A scan root and its immediate children describe storage, not individual projects.
+    if (deepestRoot >= 0 && !folders.isEmpty())
+        folders.removeFirst();
+
+    static const QRegularExpression words(QStringLiteral("[^a-z0-9]+"));
+    static const QRegularExpression meshSuffix(QStringLiteral(R"((?:[_\s-]+stls?)$)"));
+    static const QSet<QString> ignored{
+        "home", "users", "user", "projects", "downloads", "documents", "work", "desktop",
+        "tmp", "var", "opt", "usr", "src", "files", "models", "stl", "stls", "3mf",
+        "obj", "print", "prints", "export"
+    };
+
+    const auto filenameTokens = info.fileName().toLower().split(words, Qt::SkipEmptyParts);
+    const auto parentTokens = info.dir().dirName().toLower().split(words, Qt::SkipEmptyParts);
+    QString category = QStringLiteral("Uncategorized");
+    QStringList collected;
+    for (const auto &rule : kCategoryRules) {
+        const auto keyword = QString::fromLatin1(rule.keyword);
+        const bool inFilename = filenameTokens.contains(keyword);
+        if (inFilename || parentTokens.contains(keyword)) {
+            category = QString::fromLatin1(rule.category);
+            if (!ignored.contains(keyword) && (inFilename || !folders.isEmpty()))
+                collected.append(keyword);
+            break;
+        }
+    }
+
+    if (tags) {
+        const auto homeName = QFileInfo(QDir::homePath()).fileName().toLower();
+        for (auto it = folders.crbegin(); it != folders.crend() && collected.size() < 6; ++it) {
+            QString folder = it->trimmed().toLower();
+            folder.remove(meshSuffix);
+            folder = folder.trimmed();
+            if (!folder.isEmpty() && !folder.startsWith('.') && folder != homeName
+                && !ignored.contains(folder) && !collected.contains(folder))
+                collected.append(folder);
+        }
+        *tags = collected;
+    }
+    return category;
+}
+
 QVector<LibraryEntry> scanDirectoriesWithProgress(const QStringList &dirs, int maxFiles,
                                                   std::atomic<bool> *cancelFlag,
                                                   std::atomic<int> *progressCounter,
@@ -99,6 +244,13 @@ QVector<LibraryEntry> scanDirectoriesWithProgress(const QStringList &dirs, int m
     QVector<LibraryEntry> results;
     if (maxFiles <= 0)
         return results;
+
+    QStringList roots;
+    for (const auto &dir : dirs) {
+        const auto root = normalizePath(dir);
+        if (!root.isEmpty())
+            roots.append(root);
+    }
 
     QSet<QString> visitedDirs;
     QSet<QString> seenFiles;
@@ -144,7 +296,7 @@ QVector<LibraryEntry> scanDirectoriesWithProgress(const QStringList &dirs, int m
             entry.ext = info.suffix().toLower();
             entry.size = info.size();
             entry.modified = info.lastModified();
-            entry.category = Library::categorize(entry.path, &entry.tags);
+            entry.category = categorizePath(entry.path, roots, &entry.tags);
 
             // Parsing is the slow part, so the walk only collects files and the
             // stats are computed afterwards in parallel. A file whose size and
@@ -167,12 +319,10 @@ QVector<LibraryEntry> scanDirectoriesWithProgress(const QStringList &dirs, int m
         }
     };
 
-    for (const QString &dir : dirs) {
+    for (const auto &root : roots) {
         if ((cancelFlag && cancelFlag->load()) || results.size() >= maxFiles)
             break;
-        const QString clean = normalizePath(dir);
-        if (!clean.isEmpty())
-            walkDir(walkDir, clean);
+        walkDir(walkDir, root);
     }
 
     // Workers write distinct elements through a raw pointer, so the vector
@@ -209,11 +359,14 @@ QVector<LibraryEntry> scanDirectoriesWithProgress(const QStringList &dirs, int m
 Library::Library(const QString &dataDir, QObject *parent)
     : QAbstractListModel(parent),
       m_dataDir(dataDir.isEmpty() ? QDir::homePath() + "/.local/share/meshvault" : dataDir) {
+    m_thumbnailPool.setMaxThreadCount(2);
+    m_thumbnailPool.setThreadPriority(QThread::IdlePriority);
     load();
     refilter();
 }
 
 Library::~Library() {
+    cancelThumbnailWarmup();
     cancelScan();
     if (m_scan.isRunning())
         m_scan.waitForFinished();
@@ -230,23 +383,7 @@ QVariant Library::data(const QModelIndex &index, int role) const {
         return {};
 
     const LibraryEntry &e = m_entries.at(m_visible.at(index.row()));
-    switch (role) {
-    case PathRole: return e.path;
-    case NameRole: return e.name;
-    case ExtRole: return e.ext;
-    case CategoryRole: return e.category;
-    case TagsRole: return e.tags;
-    case SizeRole: return e.size;
-    case ModifiedRole: return e.modified;
-    case TrianglesRole: return e.triangles;
-    case DimsRole: return e.dims;
-    case VolumeRole: return e.volumeMm3;
-    case ManifoldRole: return e.manifold;
-    case DuplicateOfRole: return e.duplicateOf;
-    case HealthRole: return e.health;
-    case FavoriteRole: return e.favorite;
-    default: return {};
-    }
+    return entryRole(e, role);
 }
 
 QHash<int, QByteArray> Library::roleNames() const {
@@ -306,6 +443,7 @@ void Library::scan() {
     if (m_scan.isRunning())
         return;
 
+    cancelThumbnailWarmup();
     m_scanError.clear();
     m_scanned = 0;
     emit progressChanged();
@@ -363,6 +501,9 @@ void Library::scan() {
 
             m_entries = std::move(scannedEntries);
             save();
+            // Only the viewer benefits from warming after a scan. The headless CLI can opt in.
+            if (qobject_cast<QGuiApplication *>(QCoreApplication::instance()))
+                warmThumbnails();
             refilter();
         }
 
@@ -378,6 +519,42 @@ void Library::scan() {
         return scanDirectoriesWithProgress(dirs, 8000, cancelFlag.get(), progressCounter.get(), &previous);
     }));
     emit scanningChanged();
+}
+
+void Library::cancelThumbnailWarmup() {
+    if (m_thumbnailCancel)
+        m_thumbnailCancel->store(true);
+    m_thumbnailPool.clear();
+}
+
+void Library::warmThumbnails() {
+    struct Batch {
+        QStringList paths;
+        std::atomic<qsizetype> next{0};
+    };
+
+    auto batch = std::make_shared<Batch>();
+    for (const auto &entry : m_entries) {
+        if (entry.triangles > 0)
+            batch->paths.append(entry.path);
+    }
+    if (batch->paths.isEmpty())
+        return;
+
+    m_thumbnailCancel = std::make_shared<std::atomic_bool>(false);
+    const auto run = [batch, canceled = m_thumbnailCancel] {
+        while (!canceled->load()) {
+            const auto i = batch->next.fetch_add(1);
+            if (i >= batch->paths.size())
+                break;
+            const auto &path = batch->paths.at(i);
+            // Cache hits do not need to decode a PNG during warmup.
+            if (!QFileInfo::exists(Thumbnailer::cachePath(path)) && !canceled->load())
+                Thumbnailer::thumbnail(path, QSize(256, 256));
+        }
+    };
+    for (int worker = 0; worker < m_thumbnailPool.maxThreadCount() && worker < batch->paths.size(); ++worker)
+        m_thumbnailPool.start(run);
 }
 
 void Library::cancelScan() {
@@ -427,7 +604,7 @@ void Library::toggleFavorite(const QString &path) {
         if (m_entries[i].path == path || m_entries[i].path == clean) {
             m_entries[i].favorite = !m_entries[i].favorite;
             save();
-            if (m_view == ":favorites") {
+            if (m_view == ":favorites" || SearchQuery::parse(m_filter).flags.contains("fav")) {
                 refilter();
             } else {
                 const int visibleRow = m_visible.indexOf(i);
@@ -435,6 +612,7 @@ void Library::toggleFavorite(const QString &path) {
                     const QModelIndex idx = index(visibleRow, 0);
                     emit dataChanged(idx, idx, {FavoriteRole});
                 }
+                emit countChanged();
             }
             return;
         }
@@ -444,9 +622,10 @@ void Library::toggleFavorite(const QString &path) {
 void Library::markOpened(const QString &path) {
     const QString clean = normalizePath(path);
     const QString key = clean.isEmpty() ? path : clean;
-    if (key.isEmpty())
+    if (key.isEmpty() || (!m_recent.isEmpty() && m_recent.first() == key))
         return;
 
+    const bool newToRecent = !m_recent.contains(key) && !m_recent.contains(path);
     m_recent.removeAll(key);
     m_recent.removeAll(path);
     m_recent.prepend(key);
@@ -456,6 +635,8 @@ void Library::markOpened(const QString &path) {
     save();
     if (m_view == ":recent")
         refilter();
+    else if (newToRecent)
+        emit countChanged();
 }
 
 int Library::indexOf(const QString &path) const {
@@ -469,15 +650,9 @@ int Library::indexOf(const QString &path) const {
 }
 
 QVariantMap Library::get(int row) const {
-    QVariantMap map;
     if (row < 0 || row >= m_visible.size())
-        return map;
-
-    const QModelIndex idx = index(row, 0);
-    const auto roles = roleNames();
-    for (auto it = roles.begin(); it != roles.end(); ++it)
-        map.insert(QString::fromUtf8(it.value()), data(idx, it.key()));
-    return map;
+        return {};
+    return entryMap(m_entries.at(m_visible.at(row)), roleNames());
 }
 
 QVector<LibraryEntry> Library::scanDirectories(const QStringList &dirs, int maxFiles) {
@@ -485,48 +660,7 @@ QVector<LibraryEntry> Library::scanDirectories(const QStringList &dirs, int maxF
 }
 
 QString Library::categorize(const QString &path, QStringList *tags) {
-    const QFileInfo info(path);
-    const QString fileName = info.fileName();
-    const QString parentName = info.dir().dirName();
-    const QString combined = (parentName + " " + fileName).toLower();
-
-    // Split on non-alphanumeric boundaries so whole words match (e.g. "department" does not match "art").
-    static const QRegularExpression nonAlnum(QStringLiteral("[^a-z0-9]+"));
-    const QStringList tokens = combined.split(nonAlnum, Qt::SkipEmptyParts);
-    const QSet<QString> tokenSet(tokens.begin(), tokens.end());
-
-    QString matchedCategory = QStringLiteral("Uncategorized");
-    QStringList collectedTags;
-
-    for (const CategoryRule &rule : kCategoryRules) {
-        const QString kw = QString::fromLatin1(rule.keyword);
-        if (tokenSet.contains(kw)) {
-            matchedCategory = QString::fromLatin1(rule.category);
-            collectedTags.append(kw);
-            break;
-        }
-    }
-
-    // Include meaningful parent folder names as extra tags, up to 6 total.
-    static const QSet<QString> ignoredFolderTags = {
-        "home", "users", "user", "projects", "downloads", "documents", "work", "desktop",
-        "tmp", "var", "opt", "usr", "src", "files", "models", "stl", "3mf", "obj"
-    };
-    const QString homeName = QFileInfo(QDir::homePath()).fileName().toLower();
-    const QStringList parts = QDir::cleanPath(info.absolutePath()).split('/', Qt::SkipEmptyParts);
-    for (int i = parts.size() - 1; i >= 0 && collectedTags.size() < 6; --i) {
-        const QString part = parts.at(i).toLower();
-        if (part.isEmpty() || part.startsWith('.') || part == homeName)
-            continue;
-        if (ignoredFolderTags.contains(part))
-            continue;
-        if (!collectedTags.contains(part))
-            collectedTags.append(part);
-    }
-
-    if (tags)
-        *tags = collectedTags.mid(0, 6);
-    return matchedCategory;
+    return categorizePath(path, {}, tags);
 }
 
 void Library::markDuplicates(QVector<LibraryEntry> &entries) {
@@ -744,64 +878,49 @@ void Library::save() const {
 }
 
 void Library::refilter() {
+    const auto query = SearchQuery::parse(m_filter);
     beginResetModel();
     m_visible.clear();
 
-    static const QRegularExpression whitespace(QStringLiteral("\\s+"));
-    const QStringList terms = m_filter.trimmed().split(whitespace, Qt::SkipEmptyParts);
-
-    auto matchesTerms = [&terms](const LibraryEntry &e) {
-        for (const QString &term : terms) {
-            const bool hit = e.name.contains(term, Qt::CaseInsensitive)
-                          || e.category.contains(term, Qt::CaseInsensitive)
-                          || e.path.contains(term, Qt::CaseInsensitive)
-                          || std::any_of(e.tags.begin(), e.tags.end(), [&term](const QString &tag) {
-                                 return tag.contains(term, Qt::CaseInsensitive);
-                             });
-            if (!hit)
-                return false;
-        }
-        return true;
-    };
-
-    if (m_view == ":recent") {
-        // Order recent entries by most recently opened first.
+    if (m_view == ":recent" && m_sort == "name") {
+        // Keep the historical most-recently-opened order until another sort is selected.
         QHash<QString, int> indexByPath;
         for (int i = 0; i < m_entries.size(); ++i)
             indexByPath.insert(m_entries.at(i).path, i);
-
-        for (const QString &recentPath : m_recent) {
-            const int idx = indexByPath.value(recentPath, -1);
-            if (idx >= 0 && matchesTerms(m_entries.at(idx)))
-                m_visible.append(idx);
+        for (const QString &path : std::as_const(m_recent)) {
+            const int index = indexByPath.value(path, -1);
+            if (index >= 0 && query.matches(m_entries.at(index)))
+                m_visible.append(index);
         }
     } else {
         for (int i = 0; i < m_entries.size(); ++i) {
-            const LibraryEntry &e = m_entries.at(i);
-            if (m_view == ":favorites" && !e.favorite)
-                continue;
-            if (m_view == ":duplicates" && e.duplicateOf.isEmpty())
-                continue;
-            if (m_view == ":unhealthy" && e.health.isEmpty())
-                continue;
-            if (!m_view.isEmpty() && !m_view.startsWith(':')
-                && e.category.compare(m_view, Qt::CaseInsensitive) != 0)
-                continue;
-
-            if (!matchesTerms(e))
-                continue;
-            m_visible.append(i);
+            const auto &entry = m_entries.at(i);
+            if (matchesView(entry, m_view, m_recent) && query.matches(entry))
+                m_visible.append(i);
         }
 
-        // Natural case-insensitive sort by filename.
-        QCollator collator;
-        collator.setCaseSensitivity(Qt::CaseInsensitive);
-        collator.setNumericMode(true);
-        std::sort(m_visible.begin(), m_visible.end(), [this, &collator](int a, int b) {
-            const int cmp = collator.compare(m_entries.at(a).name, m_entries.at(b).name);
-            if (cmp != 0)
-                return cmp < 0;
-            return m_entries.at(a).path < m_entries.at(b).path;
+        const bool descending = m_sort.startsWith('-');
+        const auto field = QStringView(m_sort).mid(descending ? 1 : 0);
+        const auto collator = naturalCollator();
+        std::sort(m_visible.begin(), m_visible.end(), [&](int a, int b) {
+            const auto &left = m_entries.at(a);
+            const auto &right = m_entries.at(b);
+            int comparison = 0;
+            const auto compare = [](const auto &lhs, const auto &rhs) {
+                return int(rhs < lhs) - int(lhs < rhs);
+            };
+            if (field == u"modified")
+                comparison = compare(left.modified, right.modified);
+            else if (field == u"size")
+                comparison = compare(left.size, right.size);
+            else if (field == u"triangles")
+                comparison = compare(left.triangles, right.triangles);
+            if (comparison == 0) {
+                comparison = collator.compare(left.name, right.name);
+                if (field != u"name")
+                    return comparison == 0 ? left.path < right.path : comparison < 0;
+            }
+            return comparison == 0 ? left.path < right.path : (descending ? comparison > 0 : comparison < 0);
         });
     }
 
@@ -809,9 +928,91 @@ void Library::refilter() {
     emit countChanged();
 }
 
-// STUBS — v2 phase 1, codex implements.
-void Library::setSort(const QString &sort) { m_sort = sort; emit filterChanged(); }
-QVariantList Library::topTags(int) const { return {}; }
-int Library::viewCount(const QString &) const { return 0; }
-QString Library::agentSummary(const QString &path) const { return path; }
-QVariantMap Library::entry(const QString &) const { return {}; }
+void Library::setSort(const QString &sort) {
+    const auto field = QStringView(sort).mid(sort.startsWith('-') ? 1 : 0);
+    if (sort == m_sort || (field != u"name" && field != u"modified" && field != u"size" && field != u"triangles"))
+        return;
+    m_sort = sort;
+    refilter();
+    emit filterChanged();
+}
+
+QVariantList Library::topTags(int limit) const {
+    QMap<QString, QPair<QString, int>> counts;
+    for (const auto &entry : m_entries) {
+        QSet<QString> seen;
+        for (const auto &tag : entry.tags) {
+            const auto key = tag.toCaseFolded();
+            if (key.isEmpty() || seen.contains(key))
+                continue;
+            seen.insert(key);
+            auto &count = counts[key];
+            if (count.first.isEmpty() || tag < count.first)
+                count.first = tag;
+            ++count.second;
+        }
+    }
+    auto ranked = counts.values();
+    const auto collator = naturalCollator();
+    std::sort(ranked.begin(), ranked.end(), [&collator](const auto &a, const auto &b) {
+        if (a.second != b.second)
+            return a.second > b.second;
+        const int comparison = collator.compare(a.first, b.first);
+        return comparison == 0 ? a.first < b.first : comparison < 0;
+    });
+    QVariantList result;
+    for (int i = 0; i < limit && i < ranked.size(); ++i)
+        result.append(QVariantMap{{"tag", ranked.at(i).first}, {"count", ranked.at(i).second}});
+    return result;
+}
+
+int Library::viewCount(const QString &view) const {
+    return std::count_if(m_entries.cbegin(), m_entries.cend(), [&](const auto &entry) {
+        return matchesView(entry, view, m_recent);
+    });
+}
+
+QVariantMap Library::entry(const QString &path) const {
+    const auto clean = normalizePath(path);
+    for (const auto &entry : m_entries) {
+        if (entry.path == path || entry.path == clean)
+            return entryMap(entry, roleNames());
+    }
+    return {};
+}
+
+QString Library::agentSummary(const QString &path) const {
+    const auto model = entry(path);
+    if (model.isEmpty())
+        return {};
+
+    const auto dims = model.value("dims").value<QVector3D>();
+    const auto triangles = model.value("triangles").toLongLong();
+    const auto volume = model.value("volume").toDouble();
+    const auto tags = model.value("tags").toStringList();
+    const auto health = model.value("health").toStringList();
+    const auto locale = QLocale();
+    const auto format = [&locale](double value) { return locale.toString(value, 'f', 1); };
+    QStringList metrics{model.value("ext").toString().toUpper()};
+    if (!dims.isNull())
+        metrics.append(tr("%1 × %2 × %3 mm").arg(format(dims.x()), format(dims.y()), format(dims.z())));
+    if (triangles >= 0 && triangles <= std::numeric_limits<int>::max())
+        metrics.append(tr("%n triangles", nullptr, int(triangles)));
+    if (volume >= 0)
+        metrics.append(tr("%1 cm³").arg(format(volume / 1000)));
+
+    QStringList lines{
+        QStringLiteral("**%1** — %2").arg(markdownTitle(model.value("name").toString()),
+                                         markdownCode(model.value("path").toString())),
+        QStringLiteral("- %1").arg(metrics.join(QStringLiteral(" · ")))
+    };
+    if (!tags.isEmpty()) {
+        QStringList prefixed;
+        for (const auto &tag : tags)
+            prefixed.append(u'#' + markdownTitle(tag));
+        lines.append(QStringLiteral("- %1").arg(tr("tags: %1").arg(prefixed.join(' '))));
+    }
+    lines.append(QStringLiteral("- %1 · %2").arg(tr("category: %1").arg(model.value("category").toString()),
+                 tr("health: %1").arg(health.isEmpty() ? tr("ok") : health.join(", "))));
+    return lines.join('\n');
+}
