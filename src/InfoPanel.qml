@@ -1,250 +1,218 @@
-// InfoPanel.qml — right pane (toggleable with I).
-// Shows file metadata, category, tags, health warnings, and send-to buttons.
-// Buttons are disabled when launcher.available(target) is false.
-// launcher.failed messages surface as a toast in Main.qml.
-// All strings via qsTr(). Codes against the `library` and `launcher`
-// context objects.
+// InfoPanel.qml — right pane (toggle with I).
+// Geometry numbers come from the loaded mesh, so files opened from outside
+// the library (dropped, or passed on the command line) show them too; the
+// library entry adds category, tags, health and the favorite flag.
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
+import MeshVault
 
-Item {
+Rectangle {
     id: root
     property string source: ""
-    Layout.fillHeight: true
-    Layout.minimumWidth: 280
+    property var mesh: null        // the viewer's MeshGeometry
+    color: "#141417"
 
-    // Look up the library entry for the current source path.
-    property var entry: source && library.indexOf(source) >= 0
-        ? library.get(library.indexOf(source))
-        : null
+    Material.roundedScale: theme.radius
 
-    ColumnLayout {
-        id: rootLayout
-        anchors.fill: parent
-        spacing: 12
-        anchors.margins: 16
-
-        // --- File name ---
-        Text {
-            text: entry ? entry.name : qsTr("No file selected")
-            font.pixelSize: 18
-            font.bold: true
-            color: "#e8e8e8"
-            wrapMode: Text.WordWrap
-            Layout.fillWidth: true
-        }
-
-        // --- Path ---
-        Text {
-            text: entry ? entry.path : ""
-            font.pixelSize: 10
-            color: "#888888"
-            wrapMode: Text.WordWrap
-            Layout.fillWidth: true
-        }
-
-        Rectangle {
-            Layout.fillWidth: true
-            height: 1
-            color: "#333333"
-        }
-
-        // --- Metric rows ---
-        RowLayout {
-            spacing: 8
-            Text {
-                text: qsTr("Size")
-                font.pixelSize: 11
-                color: "#888888"
-            }
-            Text {
-                text: entry && entry.size >= 0 ?
-                      (entry.size / 1024).toLocaleString(Qt.locale(), 'f', 1) + " " + qsTr("KB") :
-                      qsTr("–")
-                font.pixelSize: 11
-                color: "#e8e8e8"
-            }
-            Item { Layout.fillWidth: true }
-        }
-        RowLayout {
-            spacing: 8
-            Text {
-                text: qsTr("Dimensions")
-                font.pixelSize: 11
-                color: "#888888"
-            }
-            Text {
-                text: entry ?
-                      entry.dims.x.toLocaleString(Qt.locale(), 'f', 1) + " × " +
-                      entry.dims.y.toLocaleString(Qt.locale(), 'f', 1) + " × " +
-                      entry.dims.z.toLocaleString(Qt.locale(), 'f', 1) + " " + qsTr("mm") :
-                      qsTr("–")
-                font.pixelSize: 11
-                color: "#e8e8e8"
-            }
-            Item { Layout.fillWidth: true }
-        }
-        RowLayout {
-            spacing: 8
-            Text {
-                text: qsTr("Triangles")
-                font.pixelSize: 11
-                color: "#888888"
-            }
-            Text {
-                text: entry && entry.triangles >= 0 ?
-                      entry.triangles.toLocaleString(Qt.locale()) : qsTr("–")
-                font.pixelSize: 11
-                color: "#e8e8e8"
-            }
-            Item { Layout.fillWidth: true }
-        }
-        RowLayout {
-            spacing: 8
-            Text {
-                text: qsTr("Volume")
-                font.pixelSize: 11
-                color: "#888888"
-            }
-            Text {
-                text: entry && entry.volumeMm3 >= 0 ?
-                      (entry.volumeMm3 / 1000).toLocaleString(Qt.locale(), 'f', 2) + " " + qsTr("cm³") :
-                      qsTr("–")
-                font.pixelSize: 11
-                color: "#e8e8e8"
-            }
-            Item { Layout.fillWidth: true }
-        }
-        RowLayout {
-            spacing: 8
-            Text {
-                text: qsTr("Manifold")
-                font.pixelSize: 11
-                color: "#888888"
-            }
-            Text {
-                text: entry ?
-                      (entry.manifold === 1 ? qsTr("Yes") :
-                       entry.manifold === 0 ? qsTr("No") : qsTr("Unknown")) :
-                      qsTr("–")
-                font.pixelSize: 11
-                color: "#e8e8e8"
-            }
-            Item { Layout.fillWidth: true }
-        }
-
-        Rectangle {
-            Layout.fillWidth: true
-            height: 1
-            color: "#333333"
-        }
-
-        // --- Category ---
-        Text {
-            text: qsTr("Category")
-            font.pixelSize: 11
-            color: "#888888"
-            Layout.alignment: Qt.AlignLeft
-        }
-        Text {
-            text: entry ? entry.category : qsTr("–")
-            font.pixelSize: 12
-            color: "#e8e8e8"
-            Layout.fillWidth: true
-        }
-
-        // --- Tags ---
-        Text {
-            text: qsTr("Tags")
-            font.pixelSize: 11
-            color: "#888888"
-            Layout.alignment: Qt.AlignLeft
-        }
-        RowLayout {
-            spacing: 4
-            Repeater {
-                model: entry ? entry.tags : []
-                delegate: Rectangle {
-                    color: "#2a2a33"
-                    radius: theme.radius
-                    Text {
-                        anchors.centerIn: parent
-                        anchors.margins: 4
-                        text: modelData
-                        font.pixelSize: 10
-                        color: theme.accent
-                    }
-                }
-            }
-        }
-
-        // --- Health warnings ---
-        ColumnLayout {
-            spacing: 4
-            Repeater {
-                model: entry ? entry.health : []
-                delegate: RowLayout {
-                    spacing: 6
-                    Rectangle {
-                        width: 6
-                        height: 6
-                        radius: 3
-                        color: "#ef4444"
-                    }
-                    Text {
-                        text: modelData
-                        font.pixelSize: 11
-                        color: "#ef4444"
-                        wrapMode: Text.WordWrap
-                        Layout.fillWidth: true
-                    }
-                }
-            }
-            visible: entry && entry.health.length > 0
-        }
-
-        Item { Layout.fillWidth: true }
-
-        // --- Action buttons ---
-        RowLayout {
-            spacing: 8
-            Button {
-                text: qsTr("Send to OrcaSlicer")
-                onClicked: infoPane.sendToOrca()
-                enabled: launcher.available("orca") && source !== ""
-            }
-            Button {
-                text: qsTr("Send to FreeCAD")
-                onClicked: launcher.send("freecad", source)
-                enabled: launcher.available("freecad") && source !== ""
-            }
-            Button {
-                text: qsTr("Send to Layerling")
-                onClicked: launcher.send("layerling", source)
-                enabled: launcher.available("layerling") && source !== ""
-            }
-        }
-        RowLayout {
-            spacing: 8
-            Button {
-                text: qsTr("Show in folder")
-                onClicked: launcher.send("folder", source)
-                enabled: source !== ""
-            }
-            Button {
-                text: entry && entry.favorite ? qsTr("Unfavorite") : qsTr("Favorite")
-                onClicked: library.toggleFavorite(source)
-                enabled: source !== ""
-            }
-        }
+    // Bumped whenever the library changes, so `entry` re-reads favorites,
+    // categories and rescans.
+    property int revision: 0
+    Connections {
+        target: library
+        function onDataChanged() { root.revision++ }
+        function onModelReset() { root.revision++ }
+        function onCountChanged() { root.revision++ }
     }
+    readonly property var entry: {
+        root.revision
+        const row = root.source ? library.indexOf(root.source) : -1
+        return row >= 0 ? library.get(row) : null
+    }
+    readonly property bool ready: mesh && mesh.status === MeshGeometry.Ready
 
-    // --- Public API ---
-    function sendToOrca() {
-        if (source !== "") {
-            launcher.send("orca", source)
+    function number(v, decimals) {
+        translator.language
+        return Number(v).toLocaleString(Qt.locale(), 'f', decimals)
+    }
+    function fileSize(bytes) {
+        translator.language
+        if (bytes >= 1048576) return qsTr("%1 MB").arg(number(bytes / 1048576, 1))
+        return qsTr("%1 KB").arg(number(Math.max(bytes / 1024, 0.1), 1))
+    }
+    function baseName(path) { return path.substring(path.lastIndexOf("/") + 1) }
+
+    ScrollView {
+        id: scroll
+        anchors.fill: parent
+        contentWidth: availableWidth
+        clip: true
+
+        ColumnLayout {
+            width: scroll.availableWidth
+            spacing: 14
+
+            Item { Layout.preferredHeight: 4 }
+
+            Label {
+                Layout.fillWidth: true
+                Layout.leftMargin: 16; Layout.rightMargin: 16
+                text: root.source ? root.baseName(root.source) : qsTr("No file selected")
+                font.pixelSize: 17
+                font.bold: true
+                color: "#ececf0"
+                wrapMode: Text.WrapAnywhere
+            }
+            Label {
+                Layout.fillWidth: true
+                Layout.leftMargin: 16; Layout.rightMargin: 16
+                visible: root.source !== ""
+                text: root.source
+                font.pixelSize: 11
+                color: "#7a7a84"
+                wrapMode: Text.WrapAnywhere
+            }
+
+            // --- Numbers ---
+            GridLayout {
+                Layout.fillWidth: true
+                Layout.leftMargin: 16; Layout.rightMargin: 16
+                visible: root.source !== ""
+                columns: 2
+                columnSpacing: 16
+                rowSpacing: 8
+
+                component Key: Label { color: "#7a7a84"; font.pixelSize: 12 }
+                component Value: Label {
+                    color: "#dcdce2"; font.pixelSize: 12
+                    Layout.fillWidth: true; elide: Text.ElideRight
+                }
+
+                Key { text: qsTr("Size") }
+                Value { text: root.entry ? root.fileSize(root.entry.size) : "–" }
+
+                Key { text: qsTr("Dimensions") }
+                Value {
+                    text: root.ready
+                        ? qsTr("%1 × %2 × %3 mm").arg(root.number(root.mesh.size.x, 1))
+                              .arg(root.number(root.mesh.size.y, 1)).arg(root.number(root.mesh.size.z, 1))
+                        : "–"
+                }
+
+                Key { text: qsTr("Triangles") }
+                Value { text: root.ready ? root.number(root.mesh.triangles, 0) : "–" }
+
+                Key { text: qsTr("Volume") }
+                Value { text: root.ready ? qsTr("%1 cm³").arg(root.number(root.mesh.volume / 1000, 2)) : "–" }
+
+                Key { text: qsTr("Manifold") }
+                Value {
+                    text: !root.ready ? "–" : root.mesh.manifold ? qsTr("Yes") : qsTr("No")
+                    color: root.ready && !root.mesh.manifold ? "#f59e0b" : "#dcdce2"
+                }
+
+                Key { text: qsTr("Category"); visible: root.entry !== null }
+                Value { text: root.entry ? root.entry.category : ""; visible: root.entry !== null }
+            }
+
+            // --- Tags ---
+            Flow {
+                Layout.fillWidth: true
+                Layout.leftMargin: 16; Layout.rightMargin: 16
+                spacing: 6
+                visible: root.entry !== null && root.entry.tags.length > 0
+                Repeater {
+                    model: root.entry ? root.entry.tags : []
+                    delegate: Rectangle {
+                        radius: Math.min(4, theme.radius)
+                        color: "#22222a"
+                        width: tagLabel.implicitWidth + 14
+                        height: tagLabel.implicitHeight + 6
+                        Label {
+                            id: tagLabel
+                            anchors.centerIn: parent
+                            text: modelData
+                            font.pixelSize: 11
+                            color: "#b4b4bc"
+                        }
+                    }
+                }
+            }
+
+            // --- Health ---
+            ColumnLayout {
+                Layout.fillWidth: true
+                Layout.leftMargin: 16; Layout.rightMargin: 16
+                spacing: 4
+                visible: root.entry !== null && root.entry.health.length > 0
+                Repeater {
+                    model: root.entry ? root.entry.health : []
+                    delegate: Label {
+                        Layout.fillWidth: true
+                        text: "⚠  " + modelData
+                        color: "#f59e0b"
+                        font.pixelSize: 12
+                        wrapMode: Text.Wrap
+                    }
+                }
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.leftMargin: 16; Layout.rightMargin: 16
+                height: 1
+                color: "#26262c"
+                visible: root.source !== ""
+            }
+
+            // --- Actions ---
+            ColumnLayout {
+                Layout.fillWidth: true
+                Layout.leftMargin: 12; Layout.rightMargin: 12
+                spacing: 2
+                visible: root.source !== ""
+
+                component Action: Button {
+                    Layout.fillWidth: true
+                    flat: true
+                    Material.roundedScale: theme.radius
+                    contentItem: Label {
+                        text: parent.text
+                        color: parent.enabled ? "#dcdce2" : "#55555c"
+                        horizontalAlignment: Text.AlignLeft
+                        verticalAlignment: Text.AlignVCenter
+                        elide: Text.ElideRight
+                    }
+                }
+
+                Action {
+                    text: qsTr("Send to OrcaSlicer") + "   O"
+                    enabled: launcher.available("orca")
+                    onClicked: launcher.send("orca", root.source)
+                }
+                Action {
+                    text: qsTr("Send to FreeCAD")
+                    enabled: launcher.available("freecad")
+                    onClicked: launcher.send("freecad", root.source)
+                }
+                Action {
+                    text: qsTr("Send to Layerling")
+                    enabled: launcher.available("layerling")
+                    onClicked: launcher.send("layerling", root.source)
+                }
+                Action {
+                    text: qsTr("Show in folder")
+                    onClicked: launcher.send("folder", root.source)
+                }
+                Action {
+                    visible: root.entry !== null
+                    text: (root.entry && root.entry.favorite ? qsTr("Remove from favorites") : qsTr("Add to favorites")) + "   F"
+                    onClicked: library.toggleFavorite(root.source)
+                }
+            }
+
+            Item { Layout.preferredHeight: 8 }
         }
     }
 }

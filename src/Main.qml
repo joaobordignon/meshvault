@@ -63,8 +63,11 @@ ApplicationWindow {
         onActivated: {
             if (root.showHelp) {
                 root.showHelp = false
-            } else if (libraryPane.searchField.text !== "") {
+            } else if (libraryPane.searchField.activeFocus || libraryPane.searchField.text !== "") {
+                // Leave the field too, so letter shortcuts work again.
                 libraryPane.searchField.text = ""
+                libraryPane.searchField.focus = false
+                root.contentItem.forceActiveFocus()
             } else {
                 libraryPane.selectedIndex = -1
             }
@@ -146,7 +149,7 @@ ApplicationWindow {
         sequence: "O"
         context: Qt.ApplicationShortcut
         enabled: !libraryPane.searchField.focus
-        onActivated: infoPane.sendToOrca()
+        onActivated: if (root.currentPath !== "") launcher.send("orca", root.currentPath)
     }
 
     // --- Layout ---
@@ -160,7 +163,7 @@ ApplicationWindow {
             Layout.fillHeight: true
             Layout.minimumWidth: 260
             Layout.preferredWidth: 320
-            onFileSelected: {
+            onFileSelected: function (path) {
                 root.currentPath = path
                 library.markOpened(path)
             }
@@ -178,8 +181,9 @@ ApplicationWindow {
             visible: root.showInfo
             Layout.fillHeight: true
             Layout.minimumWidth: 280
-            Layout.preferredWidth: 340
+            Layout.preferredWidth: 320
             source: root.currentPath
+            mesh: viewerPane.mesh
         }
     }
 

@@ -1,5 +1,7 @@
 # MeshVault
 
+![MeshVault showing a gear from the library](docs/screenshot.png)
+
 A native Omarchy desktop app for browsing, viewing, and sending your 3D print
 files (STL, 3MF, OBJ). One binary, Qt 6 Quick + Quick 3D, installed as an
 Arch package. No web server, no external accounts — everything stays local.
@@ -80,7 +82,3 @@ meshvault skill install
 - `list` prints the indexed library, optionally filtered by a query.
 - `skill install` writes the bundled agent skill to
   `~/.claude/skills/meshvault/SKILL.md`.
-
-## Screenshot
-
-![MeshVault window](docs/screenshot.png) <!-- Claude will add a real screenshot -->

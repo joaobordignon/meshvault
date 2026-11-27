@@ -18,7 +18,7 @@ Item {
         opacity: 0.85
         MouseArea {
             anchors.fill: parent
-            onClicked: root.visible = false
+            onClicked: root.closed()
         }
     }
 

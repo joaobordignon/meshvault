@@ -32,44 +32,55 @@ Item {
                 anchors.fill: parent
                 anchors.margins: 8
                 placeholderText: qsTr("Search models, tags, categories…")
-                onTextChanged: library.setFilter(text)
+                onTextChanged: library.filter = text
             }
         }
 
         // --- View selector ---
-        RowLayout {
+        // Categories make this row longer than the pane, so it scrolls sideways.
+        Flickable {
             Layout.fillWidth: true
+            Layout.preferredHeight: chips.implicitHeight
+            contentWidth: chips.implicitWidth
+            flickableDirection: Flickable.HorizontalFlick
+            boundsBehavior: Flickable.StopAtBounds
+            clip: true
+
+        Row {
+            id: chips
             spacing: 4
+            leftPadding: 6
+            rightPadding: 6
 
             Button {
                 text: qsTr("All")
                 checkable: true
                 checked: library.view === ""
-                onClicked: library.setView("")
+                onClicked: library.view = ""
             }
             Button {
                 text: qsTr("Favorites")
                 checkable: true
                 checked: library.view === ":favorites"
-                onClicked: library.setView(":favorites")
+                onClicked: library.view = ":favorites"
             }
             Button {
                 text: qsTr("Recent")
                 checkable: true
                 checked: library.view === ":recent"
-                onClicked: library.setView(":recent")
+                onClicked: library.view = ":recent"
             }
             Button {
                 text: qsTr("Duplicates")
                 checkable: true
                 checked: library.view === ":duplicates"
-                onClicked: library.setView(":duplicates")
+                onClicked: library.view = ":duplicates"
             }
             Button {
                 text: qsTr("Needs attention")
                 checkable: true
                 checked: library.view === ":unhealthy"
-                onClicked: library.setView(":unhealthy")
+                onClicked: library.view = ":unhealthy"
             }
             Repeater {
                 model: library.categories
@@ -77,9 +88,10 @@ Item {
                     text: modelData
                     checkable: true
                     checked: library.view === modelData
-                    onClicked: library.setView(modelData)
+                    onClicked: library.view = modelData
                 }
             }
+        }
         }
 
         // --- File list ---
@@ -87,6 +99,8 @@ Item {
             id: fileList
             Layout.fillWidth: true
             Layout.fillHeight: true
+            clip: true
+            ScrollBar.vertical: ScrollBar {}
             model: library
             currentIndex: root.selectedIndex
             highlightFollowsCurrentItem: true
@@ -159,7 +173,6 @@ Item {
                             anchors.fill: parent
                             onClicked: {
                                 library.toggleFavorite(model.path)
-                                event.accepted = true
                             }
                         }
                     }
@@ -176,18 +189,15 @@ Item {
 
                 MouseArea {
                     anchors.fill: parent
+                    acceptedButtons: Qt.LeftButton | Qt.RightButton
                     onClicked: {
-                        if (event.button !== Qt.LeftButton) return
                         fileList.currentIndex = index
                         root.selectedIndex = index
-                        root.currentPath = model.path
                         root.fileSelected(model.path)
                     }
                     onDoubleClicked: {
-                        if (event.button !== Qt.LeftButton) return
                         fileList.currentIndex = index
                         root.selectedIndex = index
-                        root.currentPath = model.path
                         root.fileSelected(model.path)
                     }
                     // Right-click also selects but does not activate
@@ -195,7 +205,6 @@ Item {
                         if (mouse.button === Qt.RightButton) {
                             fileList.currentIndex = index
                             root.selectedIndex = index
-                            root.currentPath = model.path
                             root.fileSelected(model.path)
                             mouse.accepted = true
                         }
@@ -210,7 +219,8 @@ Item {
             height: 40
 
             Text {
-                text: qsTr("%n files", "", library.count)
+                Layout.leftMargin: 10
+                text: library.scanning ? qsTr("Scanning… %1").arg(library.scanned) : qsTr("%n files", "", library.count)
                 font.pixelSize: 12
                 color: "#888888"
                 verticalAlignment: Text.AlignVCenter
@@ -224,12 +234,12 @@ Item {
                 enabled: !library.scanning
             }
 
+            // The total isn't known until the walk ends, so show a count
+            // beside an indeterminate bar rather than a fake percentage.
             ProgressBar {
                 visible: library.scanning
-                Layout.preferredWidth: 100
-                from: 0
-                to: Math.max(library.scanned, 1)
-                value: library.scanned
+                Layout.preferredWidth: 80
+                indeterminate: true
             }
         }
     }
@@ -242,7 +252,6 @@ Item {
         fileList.currentIndex = idx
         root.selectedIndex = idx
         var entry = library.get(idx)
-        root.currentPath = entry.path
         root.fileSelected(entry.path)
     }
 
@@ -253,14 +262,12 @@ Item {
         fileList.currentIndex = idx
         root.selectedIndex = idx
         var entry = library.get(idx)
-        root.currentPath = entry.path
         root.fileSelected(entry.path)
     }
 
     function openSelected() {
         if (fileList.currentIndex >= 0) {
             var entry = library.get(fileList.currentIndex)
-            root.currentPath = entry.path
             root.fileSelected(entry.path)
         }
     }

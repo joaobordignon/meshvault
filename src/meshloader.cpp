@@ -26,7 +26,9 @@ namespace {
 
 constexpr qint64 MaxFileSize = 2LL * 1024 * 1024 * 1024;
 constexpr qint64 MaxTriangles = 50'000'000;
-constexpr qint64 MaxWorkingBytes = 256LL * 1024 * 1024;
+// Big multi-part 3MF projects (three detailed dragons is ~300 MB of XML)
+// need most of a gigabyte while parsing; the triangle cap still bounds abuse.
+constexpr qint64 MaxWorkingBytes = 2LL * 1024 * 1024 * 1024;
 constexpr qint64 MaxTextLine = 1024 * 1024;
 constexpr int MaxComponentDepth = 128;
 
