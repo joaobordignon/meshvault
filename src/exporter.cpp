@@ -11,6 +11,7 @@
 #include <QRegularExpression>
 #include <QFile>
 #include <QTemporaryDir>
+#include <QtEndian>
 
 #include <algorithm>
 #include <cmath>
@@ -58,6 +59,18 @@ QByteArray stlPayloadHash(const QString &path)
     if (!file.open(QIODevice::ReadOnly) || file.size() < 84 || !file.seek(80) || !hash.addData(&file))
         return {};
     return hash.result();
+}
+
+qint64 binaryTriangleCount(const QFileInfo &info)
+{
+    QFile file(info.absoluteFilePath());
+    if (!file.open(QIODevice::ReadOnly) || !file.seek(80))
+        return -1;
+    const auto countBytes = file.read(4);
+    if (countBytes.size() != 4)
+        return -1;
+    const qint64 count = qFromLittleEndian<quint32>(countBytes.constData());
+    return 84 + 50 * count == info.size() ? count : -1;
 }
 
 void addReuseCandidate(QMultiHash<qint64, QString> &candidates, const QString &path)
@@ -148,6 +161,25 @@ static ExportResult exportParts(const QString &threeMfPath, const QString &outDi
     if (parts.isEmpty())
         return result;
 
+    struct PartGroup { qsizetype first; int count; };
+    QVector<PartGroup> groups;
+    QHash<QByteArray, QVector<qsizetype>> bySignature;
+    for (qsizetype i = 0; i < parts.size(); ++i) {
+        const auto &mesh = parts.at(i).mesh;
+        result.sourceTriangles += mesh.stats.triangles;
+        result.sourceVolumeMm3 += mesh.stats.volumeMm3;
+        auto &candidates = bySignature[MeshLoader::shapeSignature(mesh)];
+        const auto same = std::find_if(candidates.cbegin(), candidates.cend(), [&](qsizetype group) {
+            return MeshLoader::sameShape(parts.at(groups.at(group).first).mesh, mesh);
+        });
+        if (same != candidates.cend()) {
+            ++groups[*same].count;
+        } else {
+            candidates.append(groups.size());
+            groups.append({i, 1});
+        }
+    }
+
     const auto directory = QDir(outDir).absolutePath();
     if (!safeDirectory(directory) || !QDir().mkpath(directory)) {
         result.error = tr("Cannot use the export directory: %1").arg(directory);
@@ -160,25 +192,70 @@ static ExportResult exportParts(const QString &threeMfPath, const QString &outDi
         return result;
     }
 
+    auto localFiles = QDir(directory).entryInfoList(QStringList{"*.stl"}, QDir::Files | QDir::NoSymLinks,
+                                                    QDir::Name | QDir::IgnoreCase);
+    if (batchFiles) {
+        for (const auto &file : *batchFiles)
+            if (!localFiles.contains(QFileInfo(file)) && safeDirectory(QFileInfo(file).absolutePath()))
+                localFiles.append(QFileInfo(file));
+    }
+    QHash<QString, QPair<QByteArray, MeshStats>> localShapes;
+    QHash<QString, qint64> binaryCounts;
     QList<QPair<QString, QString>> staged;
     const auto outputName = [](const QString &name) {
         return safeName(FileOps::decodeDownloadName(name));
     };
     const auto base = outputName(source.completeBaseName());
-    for (const auto &part : parts) {
+    qint64 weightedTriangles = 0;
+    for (const auto &group : std::as_const(groups)) {
+        const auto &part = parts.at(group.first);
         const auto name = outputName(part.name);
-        const auto stem = parts.size() == 1 || name.compare(base, Qt::CaseInsensitive) == 0
+        auto stem = groups.size() == 1 || name.compare(base, Qt::CaseInsensitive) == 0
             ? base : base + QStringLiteral(" - ") + name;
+        if (group.count > 1)
+            stem += QStringLiteral(" x%1").arg(group.count);
         const auto fileName = stem + QStringLiteral(".stl");
+        const auto signature = MeshLoader::shapeSignature(part.mesh);
+        bool reused = false;
+        for (const auto &file : localFiles) {
+            if (!file.isFile() || file.isSymLink())
+                continue;
+            const auto absolute = file.absoluteFilePath();
+            if (!binaryCounts.contains(absolute))
+                binaryCounts.insert(absolute, binaryTriangleCount(file));
+            const auto count = binaryCounts.value(absolute);
+            if (count >= 0 && count != part.mesh.stats.triangles)
+                continue;
+            auto known = localShapes.constFind(absolute);
+            MeshData geometry;
+            if (known == localShapes.cend()) {
+                QByteArray key;
+                const auto stats = MeshLoader::statsWithShape(absolute, key, &geometry);
+                known = localShapes.insert(absolute, {key, stats});
+            }
+            if (signature.isEmpty() || known->first != signature)
+                continue;
+            if (geometry.positions.isEmpty())
+                geometry = MeshLoader::loadForShape(absolute);
+            if (MeshLoader::sameShape(part.mesh, geometry)) {
+                weightedTriangles += known->second.triangles * group.count;
+                result.exportedTriangles += known->second.triangles;
+                result.exportedVolumeMm3 += known->second.volumeMm3;
+                result.reusedFiles.append(absolute);
+                reused = true;
+                break;
+            }
+        }
+        if (reused)
+            continue;
         const auto path = FileOps::uniquePath(staging.path(), fileName, true);
         if (!Exporter::writeBinaryStl(path, part.mesh.positions, QStringLiteral("MeshVault export of %1").arg(part.name),
                             &result.error))
             return result;
         const auto stats = MeshLoader::stats(path);
         const auto &original = part.mesh.stats;
-        result.sourceTriangles += original.triangles;
+        weightedTriangles += stats.triangles * group.count;
         result.exportedTriangles += stats.triangles;
-        result.sourceVolumeMm3 += original.volumeMm3;
         result.exportedVolumeMm3 += stats.volumeMm3;
         if (!stats.ok() || stats.triangles != original.triangles
             || std::abs(stats.volumeMm3 - original.volumeMm3) > original.volumeMm3 * 0.005) {
@@ -186,6 +263,11 @@ static ExportResult exportParts(const QString &threeMfPath, const QString &outDi
             return result;
         }
         staged.append({path, fileName});
+    }
+
+    if (weightedTriangles != result.sourceTriangles) {
+        result.error = tr("STL verification failed: %1").arg(source.fileName());
+        return result;
     }
 
     QMultiHash<qint64, QString> candidates;

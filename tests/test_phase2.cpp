@@ -13,6 +13,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QQuaternion>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QtTest>
@@ -32,7 +33,8 @@ bool writeFixture(const QString &path, const QByteArray &data)
     return QDir().mkpath(QFileInfo(path).absolutePath()) && FileOps::writeAtomic(path, data);
 }
 
-bool makeThreeMf(const QString &path, bool corrupt = false, const QByteArray &extra = {})
+bool makeThreeMf(const QString &path, bool corrupt = false, const QByteArray &extra = {},
+                 const QByteArray &buildPrefix = {})
 {
     const QByteArray model =
         "<model><resources><object id=\"1\" name=\"First/part\"><mesh><vertices>"
@@ -42,8 +44,8 @@ bool makeThreeMf(const QString &path, bool corrupt = false, const QByteArray &ex
         "<triangle v1=\"0\" v2=\"1\" v3=\"3\"/><triangle v1=\"0\" v2=\"3\" v3=\"2\"/>"
         "<triangle v1=\"1\" v2=\"2\" v3=\"3\"/></triangles></mesh></object>"
         "<object id=\"2\" name=\"Second &quot;part&quot;\"><components><component objectid=\"1\" "
-        "transform=\"1 0 0 0 1 0 0 0 1 1 0 0\"/></components></object>"
-        "</resources><build><item objectid=\"1\"/><item objectid=\""
+        "transform=\"1 0 0 0 1 0 0 0 2 1 0 0\"/></components></object>"
+        "</resources><build>" + buildPrefix + "<item objectid=\"1\"/><item objectid=\""
         + QByteArray(corrupt ? "99" : "2") +
         "\" transform=\"0 1 0 -1 0 0 0 0 1 10 20 30\"/></build></model>";
     QZipWriter zip(path);
@@ -66,12 +68,246 @@ LibraryEntry fromDisk(const QString &path)
     return entry;
 }
 
+MeshData chiralPart()
+{
+    const QVector3D vertices[]{{0,0,0}, {9,0,0}, {2,5,0}, {1,1,4}};
+    MeshData mesh;
+    for (const int i : {0,2,1, 0,1,3, 0,3,2, 1,2,3}) {
+        const auto p = vertices[i];
+        mesh.positions.append({p.x(), p.y(), p.z()});
+    }
+    return mesh;
+}
+
+MeshData transformPart(MeshData mesh, const QQuaternion &rotation, const QVector3D &translation,
+                       bool mirror = false)
+{
+    for (qsizetype i = 0; i < mesh.positions.size(); i += 3) {
+        auto p = QVector3D(mesh.positions[i], mesh.positions[i+1], mesh.positions[i+2]);
+        if (mirror)
+            p.setX(-p.x());
+        p = rotation.rotatedVector(p) + translation;
+        mesh.positions[i] = p.x();
+        mesh.positions[i+1] = p.y();
+        mesh.positions[i+2] = p.z();
+    }
+    return mesh;
+}
+
 } // namespace
 
 class PhaseTwoTests : public QObject {
     Q_OBJECT
 
 private slots:
+    void shapeMatchingHandlesRigidTransformsAndHandedness()
+    {
+        const auto mesh = chiralPart();
+        const auto translated = transformPart(mesh, {}, {35, -5, 10});
+        const auto turn = QQuaternion::fromAxisAndAngle(1, 0, 0, 90)
+            * QQuaternion::fromAxisAndAngle(0, 1, 0, 37);
+        const auto rotated = transformPart(mesh, turn, {20, 10, -2});
+        QVERIFY(MeshLoader::sameShape(mesh, mesh));
+        QVERIFY(MeshLoader::sameShape(mesh, translated));
+        QVERIFY(MeshLoader::sameShape(mesh, rotated));
+        QCOMPARE(MeshLoader::shapeSignature(rotated), MeshLoader::shapeSignature(mesh));
+        QVERIFY(!MeshLoader::sameShape(mesh, transformPart(mesh, turn, {20, 10, -2}, true)));
+        auto changed = mesh;
+        changed.positions[0] += 0.25f;
+        QVERIFY(!MeshLoader::sameShape(mesh, changed));
+
+        MeshData symmetric;
+        symmetric.positions = {-3,0,0, 3,0,0, 0,4,0};
+        QVERIFY(MeshLoader::sameShape(symmetric, transformPart(symmetric, turn, {20, 10, -2}, true)));
+        MeshData isotropic;
+        isotropic.positions = {1,1,1, 1,-1,-1, -1,1,-1, 1,1,1, -1,1,-1, -1,-1,1,
+            1,1,1, -1,-1,1, 1,-1,-1, -1,-1,1, -1,1,-1, 1,-1,-1};
+        QVERIFY(MeshLoader::sameShape(isotropic, transformPart(isotropic, turn, {20, 10, -2}, true)));
+    }
+
+    void repeatedBuildItemsExportTheFirstPlacement()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto source = dir.filePath("plate.3mf");
+        QVERIFY(makeThreeMf(source, false, {},
+            "<item objectid=\"1\" transform=\"1 0 0 0 1 0 0 0 1 40 0 0\"/>"
+            "<item objectid=\"1\" transform=\"0 1 0 -1 0 0 0 0 1 20 30 0\"/>"));
+        const auto result = Exporter::exportStl(source, dir.filePath("out"));
+        QVERIFY2(result.verified, qPrintable(result.error));
+        QCOMPARE(result.sourceTriangles, 16);
+        QCOMPARE(result.exportedTriangles, 8);
+        QCOMPARE(result.files.size(), 2);
+        QVERIFY(result.files.first().endsWith("First-part x3.stl"));
+        QCOMPARE(MeshLoader::stats(result.files.first()).bboxMin, QVector3D(40, 0, 0));
+    }
+
+    void plateCopiesSupportPartialSelectionAndUndo()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto root = dir.filePath("managed");
+        const auto data = dir.filePath("index");
+        const auto folder = QDir(root).filePath("project");
+        QVERIFY(QDir().mkpath(folder));
+        const auto kept = QDir(folder).filePath("obj_1_katana.obj x2.stl");
+        const auto moved = QDir(folder).filePath("obj_3_katana 2.stl");
+        const auto remaining = QDir(folder).filePath("obj_4_katana.stl");
+        const auto mirror = QDir(folder).filePath("obj_5_katana.stl");
+        const auto mesh = chiralPart();
+        const auto rotation = QQuaternion::fromEulerAngles(37, 90, 0);
+        QVERIFY(Exporter::writeBinaryStl(kept, mesh.positions, "Fixture"));
+        QVERIFY(Exporter::writeBinaryStl(moved, transformPart(mesh, rotation, {20, 5, 0}).positions, "Moved"));
+        QVERIFY(Exporter::writeBinaryStl(remaining, transformPart(mesh, {}, {0, 30, 0}).positions, "Translated"));
+        QVERIFY(Exporter::writeBinaryStl(mirror, transformPart(mesh, {}, {0, 10, 0}, true).positions, "Mirror"));
+        QVERIFY(writeFixture(QDir(data).filePath("config.json"), QJsonDocument(QJsonObject{
+            {"managedRoot", root}, {"importDirs", QJsonArray{}}
+        }).toJson()));
+        Library library(data);
+        library.addPaths({kept, moved, remaining, mirror});
+        QCOMPARE(library.viewCount(":duplicates"), 2);
+        QVERIFY(library.entry(mirror).value("duplicateOf").toString().isEmpty());
+        {
+            Library reopened(data);
+            QCOMPARE(reopened.viewCount(":duplicates"), 2);
+            QVERIFY(!reopened.entries().first().shapeSignature.isEmpty());
+        }
+        Vault vault(&library, data);
+        QSignalSpy done(&vault, &Vault::finished);
+        vault.buildPlan();
+        QTRY_VERIFY(!vault.planning());
+        const auto rows = vault.plan();
+        QCOMPARE(rows.size(), 2);
+        for (const auto &item : rows) {
+            const auto row = item.toMap();
+            QCOMPARE(row.value("kind").toString(), QString("platecopy"));
+            QCOMPARE(row.value("target").toString(), kept);
+            QCOMPARE(row.value("keepAs").toString(), QString("katana x4.stl"));
+            QVERIFY(!row.value("selected").toBool());
+            QVERIFY(!row.value("group").toString().isEmpty());
+        }
+        vault.setPlanSelected(0, true);
+        vault.applyPlan();
+        QTRY_COMPARE(done.size(), 1);
+        QVERIFY2(done.first().first().toBool(), qPrintable(done.first().last().toString()));
+        const auto renamed = QDir(folder).filePath("katana x3.stl");
+        QVERIFY(QFileInfo::exists(renamed));
+        QVERIFY(!QFileInfo::exists(kept));
+        QVERIFY(!QFileInfo::exists(moved));
+        QVERIFY(QFileInfo::exists(remaining));
+        QVERIFY(QFileInfo::exists(mirror));
+        vault.undo();
+        QTRY_COMPARE(done.size(), 2);
+        QVERIFY2(done.last().first().toBool(), qPrintable(done.last().last().toString()));
+        QVERIFY(QFileInfo::exists(kept));
+        QVERIFY(QFileInfo::exists(moved));
+        QVERIFY(!QFileInfo::exists(renamed));
+    }
+
+    void cleanupDistinguishesPlateNamesBrowserCopiesAndFormats()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto root = dir.filePath("managed");
+        const auto plate = QDir(root).filePath("dragon stls");
+        QVERIFY(QDir().mkpath(plate));
+        const auto mesh = chiralPart();
+        const auto save = [&](const QString &path, const MeshData &shape, int offset) {
+            return Exporter::writeBinaryStl(path, transformPart(shape, {}, {float(offset), 0, 0}).positions, "Test");
+        };
+        const auto first = QDir(plate).filePath("obj_5.stl");
+        const auto second = QDir(plate).filePath("obj_6.stl");
+        QVERIFY(save(first, mesh, 0));
+        QVERIFY(save(second, mesh, 25));
+
+        auto other = mesh;
+        for (auto &coordinate : other.positions)
+            coordinate *= 2;
+        const auto clean = QDir(root).filePath("Guide.stl");
+        const auto browser = QDir(root).filePath("Guide(1).stl");
+        const auto browserTwo = QDir(root).filePath("Guide - Copy.stl");
+        const auto renamed = QDir(root).filePath("Longer guide name.stl");
+        const auto obj = QDir(root).filePath("Guide.obj");
+        QVERIFY(save(clean, other, 0));
+        QVERIFY(save(browser, other, 20));
+        QVERIFY(save(browserTwo, other, 40));
+        QVERIFY(save(renamed, other, 60));
+        QVERIFY(writeFixture(obj, "v 0 0 0\nv 18 0 0\nv 4 10 0\nv 2 2 8\n"
+                                  "f 1 3 2\nf 1 2 4\nf 1 4 3\nf 2 3 4\n"));
+        const auto plan = Vault::makePlan(Library::scanDirectories({root}), root, {});
+        QCOMPARE(plan.size(), 4);
+        for (int i = 0; i < 3; ++i) {
+            QCOMPARE(plan.at(i).kind, QString("duplicate"));
+            QCOMPARE(plan.at(i).target, clean);
+            QVERIFY(plan.at(i).selected);
+            QVERIFY(plan.at(i).keepAs.isEmpty());
+        }
+        QCOMPARE(plan.last().kind, QString("platecopy"));
+        QCOMPARE(plan.last().target, first);
+        QCOMPARE(plan.last().path, second);
+        QCOMPARE(plan.last().keepAs, QString("dragon x2.stl"));
+        QVERIFY(!plan.last().selected);
+    }
+
+    void exportReusesRotatedExistingStl()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto source = dir.filePath("plate.3mf");
+        QVERIFY(makeThreeMf(source));
+        const auto parts = MeshLoader::loadParts(source);
+        QCOMPARE(parts.size(), 2);
+        const auto kept = dir.filePath("Original.stl");
+        const auto rotated = transformPart(parts.first().mesh, QQuaternion::fromEulerAngles(37, 90, 0), {25, 12, -3});
+        QVERIFY(Exporter::writeBinaryStl(kept, rotated.positions, "Different placement"));
+        const auto result = Exporter::exportStl(source, dir.path());
+        QVERIFY2(result.verified, qPrintable(result.error));
+        QCOMPARE(result.reusedFiles, QStringList{kept});
+        QCOMPARE(result.files.size(), 1);
+        QCOMPARE(result.exportedTriangles, result.sourceTriangles);
+        QVERIFY(!QFileInfo::exists(dir.filePath("plate - First-part.stl")));
+    }
+
+    void importPlateCopiesCanBeOrganizedInTheSameBatch()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto root = dir.filePath("managed");
+        const auto imports = dir.filePath("Downloads");
+        const auto data = dir.filePath("index");
+        const auto first = QDir(imports).filePath("project/obj_1_paw1.obj.stl");
+        const auto second = QDir(imports).filePath("project/obj_2_paw1.obj.stl");
+        QVERIFY(QDir().mkpath(QFileInfo(first).absolutePath()));
+        const auto mesh = chiralPart();
+        QVERIFY(Exporter::writeBinaryStl(first, mesh.positions, "Fixture"));
+        QVERIFY(Exporter::writeBinaryStl(second, transformPart(mesh, {}, {100, 0, 0}).positions, "Translated"));
+        QVERIFY(writeFixture(QDir(data).filePath("config.json"), QJsonDocument(QJsonObject{
+            {"managedRoot", root}, {"importDirs", QJsonArray{imports}}
+        }).toJson()));
+        Library library(data);
+        library.addPaths({first, second});
+        Vault vault(&library, data);
+        QSignalSpy done(&vault, &Vault::finished);
+        vault.buildPlan();
+        QTRY_VERIFY(!vault.planning());
+        QCOMPARE(vault.plan().size(), 3);
+        QCOMPARE(vault.plan().first().toMap().value("keepAs").toString(), QString("paw1 x2.stl"));
+        vault.setPlanKindSelected("platecopy", true);
+        vault.applyPlan();
+        QTRY_COMPARE(done.size(), 1);
+        QVERIFY2(done.first().first().toBool(), qPrintable(done.first().last().toString()));
+        const auto organized = QDir(root).filePath("Unsorted/project/paw1 x2.stl");
+        QVERIFY(QFileInfo::exists(organized));
+        QVERIFY(!QFileInfo::exists(first));
+        QVERIFY(!QFileInfo::exists(second));
+        vault.undo();
+        QTRY_COMPARE(done.size(), 2);
+        QVERIFY2(done.last().first().toBool(), qPrintable(done.last().last().toString()));
+        QVERIFY(QFileInfo::exists(first));
+        QVERIFY(QFileInfo::exists(second));
+        QVERIFY(!QFileInfo::exists(organized));
+    }
+
     void moveUsesRootsAndNeverReplaces()
     {
         QTemporaryDir dir;
@@ -201,13 +437,13 @@ private slots:
         QCOMPARE(result.files.size(), 2);
         QCOMPARE(result.sourceTriangles, 8);
         QCOMPARE(result.exportedTriangles, result.sourceTriangles);
-        QVERIFY(qAbs(result.sourceVolumeMm3 - 8.0 / 3) < 1e-9);
+        QVERIFY(qAbs(result.sourceVolumeMm3 - 4.0) < 1e-9);
         QCOMPARE(result.exportedVolumeMm3, result.sourceVolumeMm3);
         QCOMPARE(QFileInfo(result.files[0]).fileName(), QString("plate - First-part.stl"));
         QCOMPARE(QFileInfo(result.files[1]).fileName(), QString("plate - Second -part-.stl"));
         const auto transformed = MeshLoader::stats(result.files[1]);
         QCOMPARE(transformed.bboxMin, QVector3D(8, 21, 30));
-        QCOMPARE(transformed.bboxMax, QVector3D(10, 23, 32));
+        QCOMPARE(transformed.bboxMax, QVector3D(10, 23, 34));
 
         const auto invalid = dir.filePath("invalid.3mf");
         QVERIFY(makeThreeMf(invalid, true));
@@ -314,7 +550,8 @@ private slots:
             "</triangles></mesh>";
         QByteArray model = "<model><resources>";
         for (int id = 1; id <= 6; ++id)
-            model += "<object id=\"" + QByteArray::number(id) + "\">" + tetra + "</object>";
+            model += "<object id=\"" + QByteArray::number(id) + "\">"
+                + (id == 2 ? QByteArray(tetra).replace("z=\"2\"", "z=\"4\"") : tetra) + "</object>";
         model += "<object id=\"7\"><components>";
         for (int id = 1; id <= 6; ++id) {
             const int offset = id < 3 ? (id - 1) * 5 : id * 100;
@@ -342,14 +579,14 @@ private slots:
         QVERIFY2(result.verified, qPrintable(result.error));
         QCOMPARE(result.sourceTriangles, 16);
         QCOMPARE(result.exportedTriangles, 16);
-        QVERIFY(qAbs(result.sourceVolumeMm3 - 16.0 / 3) < 1e-9);
+        QVERIFY(qAbs(result.sourceVolumeMm3 - 8.0) < 1e-9);
         QCOMPARE(result.sourceVolumeMm3, result.exportedVolumeMm3);
         QCOMPARE(result.files, QStringList({QDir(output).filePath("Controller Wheel.stl"),
             QDir(output).filePath("Controller Wheel - Side Bracket.stl"),
             QDir(output).filePath("Controller Wheel - Side Bracket 2.stl")}));
         const auto merged = MeshLoader::stats(result.files.first());
         QCOMPARE(merged.bboxMin, QVector3D(10, 0, 0));
-        QCOMPARE(merged.bboxMax, QVector3D(17, 2, 2));
+        QCOMPARE(merged.bboxMax, QVector3D(17, 2, 4));
     }
 
     void cleanupExportDecodesImportedNames()
@@ -392,14 +629,18 @@ private slots:
         const auto second = dir.filePath("Downloads/B%20Plate.3mf");
         QVERIFY(QDir().mkpath(imports));
         QVERIFY(makeThreeMf(first));
-        QVERIFY(makeThreeMf(second, false, "Different project metadata"));
+        QVERIFY(makeThreeMf(second, false, "Different project metadata",
+            "<item objectid=\"1\"/>"));
         const auto target = dir.filePath("managed/Unsorted/A Plate");
         const auto unusedTarget = dir.filePath("managed/Unsorted/B Plate");
         QVERIFY(QDir().mkpath(target));
         const auto parts = MeshLoader::loadParts(first);
         QCOMPARE(parts.size(), 2);
-        const auto known = QDir(target).filePath("Already here.stl");
-        QVERIFY(Exporter::writeBinaryStl(known, parts.first().mesh.positions, "Independent source header"));
+        const auto originalFolder = dir.filePath("managed/Existing/source");
+        QVERIFY(QDir().mkpath(originalFolder));
+        const auto known = QDir(originalFolder).filePath("Already here.stl");
+        const auto rotated = transformPart(parts.first().mesh, QQuaternion::fromEulerAngles(37, 90, 0), {25, 12, -3});
+        QVERIFY(Exporter::writeBinaryStl(known, rotated.positions, "Independent source header"));
         QVERIFY(writeFixture(QDir(data).filePath("config.json"), QJsonDocument(QJsonObject{
             {"managedRoot", root}, {"importDirs", QJsonArray{imports}}
         }).toJson()));
@@ -416,7 +657,7 @@ private slots:
         QVERIFY2(done.first().first().toBool(), qPrintable(done.first().last().toString()));
         QVERIFY(done.first().last().toString().contains("Reused 3"));
         const auto files = QDir(target).entryList({"*.stl"}, QDir::Files);
-        QCOMPARE(files, QStringList({"A Plate - Second -part-.stl", "Already here.stl"}));
+        QCOMPARE(files, QStringList{"A Plate - Second -part-.stl"});
         QVERIFY(!QFileInfo::exists(unusedTarget));
         QVERIFY(!QFileInfo::exists(first));
         QVERIFY(!QFileInfo::exists(second));
@@ -429,7 +670,8 @@ private slots:
         QVERIFY2(done.last().first().toBool(), qPrintable(done.last().last().toString()));
         QVERIFY(QFileInfo::exists(first));
         QVERIFY(QFileInfo::exists(second));
-        QCOMPARE(QDir(target).entryList({"*.stl"}, QDir::Files), QStringList{"Already here.stl"});
+        QVERIFY(!QFileInfo::exists(target));
+        QVERIFY(QFileInfo::exists(known));
     }
 
     void generatedFilesRespectUmask()

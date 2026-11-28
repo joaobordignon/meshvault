@@ -35,6 +35,7 @@
   "?": "?",
   "? triangles": "? triângulos",
   "A thumbnail could not be rendered.": "Não foi possível renderizar a miniatura.",
+  "A verified STL is missing for %1": "Falta um STL verificado para %1",
   "Add to favorites": "Adicionar aos favoritos",
   "Adjust card size": "Ajustar tamanho dos cartões",
   "Advanced": "Avançado",
@@ -84,6 +85,7 @@
   "Copied": "Copiado",
   "Copy for AI agent": "Copiar para agente de IA",
   "Copy path": "Copiar caminho",
+  "Copy to trash": "Cópia para lixeira",
   "Could not build the cleanup plan: %1": "Não foi possível criar o plano de limpeza: %1",
   "Could not copy file: %1": "Não foi possível copiar o arquivo: %1",
   "Could not create directory: %1": "Não foi possível criar o diretório: %1",
@@ -139,6 +141,8 @@
   "Invalid triangle data for %1": "Dados de triângulos inválidos para %1",
   "Issues": "Problemas",
   "Items are deleted for good after 10 days": "Os itens são excluídos permanentemente após 10 dias",
+  "Kept": "Mantido",
+  "Kept:": "Mantido:",
   "Keyboard shortcuts": "Atalhos de teclado",
   "L": "L",
   "Layerling": "Layerling",
@@ -183,6 +187,9 @@
   "Path is outside writable folders or uses a symbolic link: %1": "O caminho está fora das pastas graváveis ou usa um link simbólico: %1",
   "Path is outside writable folders: %1": "O caminho está fora das pastas graváveis: %1",
   "Pick a file from the library, or drop one here": "Escolha um arquivo da biblioteca ou solte um aqui",
+  "Plate copies": "Cópias na mesa",
+  "Plate copy changed or its kept copy is missing: %1": "A cópia na mesa mudou ou sua cópia mantida está ausente: %1",
+  "Plate copy changed or its kept file is missing: %1": "A cópia na mesa mudou ou seu arquivo mantido está ausente: %1",
   "Press any key or click to close": "Pressione qualquer tecla ou clique para fechar",
   "Preview": "Pré-visualização",
   "Purged %n item(s)": {
@@ -212,7 +219,15 @@
     "other": "%n itens restaurados"
   },
   "Retention days must be nonnegative.": "Os dias de retenção não podem ser negativos.",
+  "Reused %n verified STL(s)": {
+    "one": "%n STL verificado reutilizado",
+    "other": "%n STLs verificados reutilizados"
+  },
   "STL verification failed: %1": "Falha na verificação do STL: %1",
+  "Same part as %1": "Mesma peça que %1",
+  "Same part as %1 (moved)": "Mesma peça que %1 (movida)",
+  "Same part as %1 (plate copy)": "Mesma peça que %1 (cópia na mesa)",
+  "Same part as %1 (rotated)": "Mesma peça que %1 (rotacionada)",
   "Scan": "Escanear",
   "Scan for changes": "Procurar alterações",
   "Scan your configured folders or add a directory below.": "Escaneie suas pastas configuradas ou adicione um diretório.",
@@ -283,12 +298,5 @@
   "non-manifold edges": "arestas não-manifold",
   "same as %1": "igual a %1",
   "tiny volume": "volume minúsculo",
-  "too large to inspect": "grande demais para inspecionar",
-  "%1 GB": "%1 GB",
-  "Library": "Biblioteca",
-  "A verified STL is missing for %1": "Falta um STL verificado para %1",
-  "Reused %n verified STL(s)": {
-    "one": "%n STL verificado reaproveitado",
-    "other": "%n STLs verificados reaproveitados"
-  }
+  "too large to inspect": "grande demais para inspecionar"
 }

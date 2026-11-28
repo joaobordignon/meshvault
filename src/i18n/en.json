@@ -1,66 +1,18 @@
 {
-  "%n days left": {
-    "one": "%n day left",
-    "other": "%n days left"
-  },
-  "%n files": {
-    "one": "%n file",
-    "other": "%n files"
-  },
-  "%n results": {
-    "one": "%n result",
-    "other": "%n results"
-  },
-  "%n selected": {
-    "one": "%n selected",
-    "other": "%n selected"
-  },
-  "%n thumbnail cached": {
-    "one": "%n thumbnail cached",
-    "other": "%n thumbnails cached"
-  },
-  "%n triangles": {
-    "one": "%n triangle",
-    "other": "%n triangles"
-  },
-  "Applied %n cleanup change(s)": {
-    "one": "Applied %n cleanup change",
-    "other": "Applied %n cleanup changes"
-  },
-  "Apply %n changes": {
-    "one": "Apply %n change",
-    "other": "Apply %n changes"
-  },
-  "Apply %n changes?": {
-    "one": "Apply %n change?",
-    "other": "Apply %n changes?"
-  },
-  "Cleanup: %n change(s)": {
-    "one": "Cleanup: %n change",
-    "other": "Cleanup: %n changes"
-  },
-  "Moved %n file(s) to trash": {
-    "one": "Moved %n file to trash",
-    "other": "Moved %n files to trash"
-  },
-  "Purged %n item(s)": {
-    "one": "Purged %n item",
-    "other": "Purged %n items"
-  },
-  "Restore %n item(s)": {
-    "one": "Restore %n item",
-    "other": "Restore %n items"
-  },
-  "Restored %n item(s)": {
-    "one": "Restored %n item",
-    "other": "Restored %n items"
-  },
-  "Trash %n file(s)": {
-    "one": "Trash %n file",
-    "other": "Trash %n files"
-  },
-  "Reused %n verified STL(s)": {
-    "one": "Reused %n verified STL",
-    "other": "Reused %n verified STLs"
-  }
+  "%n days left": {"one": "%n day left", "other": "%n days left"},
+  "%n files": {"one": "%n file", "other": "%n files"},
+  "%n results": {"one": "%n result", "other": "%n results"},
+  "%n selected": {"one": "%n selected", "other": "%n selected"},
+  "%n thumbnail cached": {"one": "%n thumbnail cached", "other": "%n thumbnails cached"},
+  "%n triangles": {"one": "%n triangle", "other": "%n triangles"},
+  "Applied %n cleanup change(s)": {"one": "Applied %n cleanup change", "other": "Applied %n cleanup changes"},
+  "Apply %n changes": {"one": "Apply %n change", "other": "Apply %n changes"},
+  "Apply %n changes?": {"one": "Apply %n change?", "other": "Apply %n changes?"},
+  "Cleanup: %n change(s)": {"one": "Cleanup: %n change", "other": "Cleanup: %n changes"},
+  "Moved %n file(s) to trash": {"one": "Moved %n file to trash", "other": "Moved %n files to trash"},
+  "Purged %n item(s)": {"one": "Purged %n item", "other": "Purged %n items"},
+  "Restore %n item(s)": {"one": "Restore %n item", "other": "Restore %n items"},
+  "Restored %n item(s)": {"one": "Restored %n item", "other": "Restored %n items"},
+  "Reused %n verified STL(s)": {"one": "Reused %n verified STL", "other": "Reused %n verified STLs"},
+  "Trash %n file(s)": {"one": "Trash %n file", "other": "Trash %n files"}
 }

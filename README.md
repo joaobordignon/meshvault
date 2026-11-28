@@ -41,8 +41,13 @@ moved, renamed, or trashed.
      files and moves the source 3MF to MeshVault's trash.
   2. **Duplicates** — keeps the canonical copy inside your library root and
      moves redundant byte-identical copies to trash.
-  3. **Broken downloads** — flags truncated or placeholder stubs for trash.
-  4. **Move into library** — organizes loose files from `~/Downloads` into
+  3. **Plate copies** — detects identical parts exported at different positions
+     or orientations from the same build plate (never mirrored), renames the
+     kept part with a count suffix (e.g. `katana → katana x3.stl`), and moves
+     the extra copies to trash. Starts unticked so you can compare the copy and
+     the kept part side-by-side in the 3D preview before applying.
+  4. **Broken downloads** — flags truncated or placeholder stubs for trash.
+  5. **Move into library** — organizes loose files from `~/Downloads` into
      `~/Work/3d-prints/<Category>/<Project>/`.
   You can preview any row in 3D, untick individual rows or groups, and apply
   selected changes in one batch.

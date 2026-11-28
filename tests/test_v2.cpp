@@ -143,7 +143,7 @@ private slots:
             QJsonObject{{"path", c}, {"size", 100}, {"triangles", 400},
                         {"health", QJsonArray{"open mesh"}}, {"modified", "2026-11-19T13:00:00Z"}}
         };
-        QVERIFY(writeFile(dir.filePath("library.json"), QJsonDocument(fixture).toJson()));
+        QVERIFY(writeFile(dir.filePath("library.json"), QJsonDocument(QJsonObject{{"version", 2}, {"entries", fixture}}).toJson()));
         Library library(dir.path());
         QCOMPARE(library.get(1).value("path").toString(), a);
         library.setSort("-name");

@@ -5,6 +5,7 @@
 
 #include <QCollator>
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
@@ -15,6 +16,7 @@
 #include <QJsonObject>
 #include <QLocale>
 #include <QMap>
+#include <QMutex>
 #include <QPointer>
 #include <QRegularExpression>
 #include <QSaveFile>
@@ -29,6 +31,7 @@
 
 namespace {
 
+constexpr int kIndexVersion = 2;
 constexpr qint64 kMaxInspectSizeBytes = 200LL * 1024 * 1024;
 constexpr int kMaxRecentEntries = 50;
 
@@ -237,6 +240,8 @@ QString categorizePath(const QString &path, const QStringList &roots, QStringLis
     return category;
 }
 
+void markDuplicatesWithGeometry(QVector<LibraryEntry> &entries, const QHash<QString, MeshData> &geometry);
+
 QVector<LibraryEntry> scanDirectoriesWithProgress(const QStringList &dirs, int maxFiles,
                                                   std::atomic<bool> *cancelFlag,
                                                   std::atomic<int> *progressCounter,
@@ -304,7 +309,9 @@ QVector<LibraryEntry> scanDirectoriesWithProgress(const QStringList &dirs, int m
             const auto old = previous ? previous->constFind(entry.path) : QHash<QString, LibraryEntry>::const_iterator();
             // Entries without stats are retried, since a newer build may read them.
             if (previous && old != previous->constEnd() && old->size == entry.size
-                && old->modified == entry.modified && old->triangles >= 0) {
+                && old->modified == entry.modified && old->triangles >= 0
+                && (old->triangles == 0 || !old->shapeSignature.isEmpty())) {
+                entry.shapeSignature = old->shapeSignature;
                 entry.triangles = old->triangles;
                 entry.dims = old->dims;
                 entry.volumeMm3 = old->volumeMm3;
@@ -327,6 +334,12 @@ QVector<LibraryEntry> scanDirectoriesWithProgress(const QStringList &dirs, int m
 
     // Workers write distinct elements through a raw pointer, so the vector
     // is never detached or reallocated while they run.
+    // Retain a bounded amount of parsed 3MF geometry for collision checks. Reopening
+    // STL positions is cheap, while expanding the same compressed 3MF twice is costly.
+    QHash<QString, MeshData> geometry;
+    QMutex geometryMutex;
+    qint64 retainedBytes = 0;
+    constexpr qint64 geometryBudget = 512LL * 1024 * 1024;
     LibraryEntry *rows = results.data();
     QtConcurrent::blockingMap(pending, [&](int index) {
         if (cancelFlag && cancelFlag->load())
@@ -335,7 +348,17 @@ QVector<LibraryEntry> scanDirectoriesWithProgress(const QStringList &dirs, int m
         if (entry.size > kMaxInspectSizeBytes) {
             entry.health.append(QCoreApplication::translate("Library", "too large to inspect"));
         } else {
-            const MeshStats st = MeshLoader::stats(entry.path);
+            MeshData parsed;
+            const MeshStats st = MeshLoader::statsWithShape(entry.path, entry.shapeSignature,
+                                                            entry.ext == "3mf" ? &parsed : nullptr);
+            if (!parsed.positions.isEmpty()) {
+                const auto bytes = parsed.positions.capacity() * qint64(sizeof(float));
+                QMutexLocker lock(&geometryMutex);
+                if (bytes <= geometryBudget - retainedBytes) {
+                    retainedBytes += bytes;
+                    geometry.insert(entry.path, std::move(parsed));
+                }
+            }
             if (st.ok()) {
                 entry.triangles = st.triangles;
                 entry.dims = st.size();
@@ -350,7 +373,22 @@ QVector<LibraryEntry> scanDirectoriesWithProgress(const QStringList &dirs, int m
             progressCounter->fetch_add(1);
     });
 
-    Library::markDuplicates(results);
+    // An unchanged index already contains verified duplicate relationships.
+    const bool knownShapes = previous && std::any_of(previous->cbegin(), previous->cend(), [](const auto &entry) {
+        return !entry.shapeSignature.isEmpty();
+    });
+    const bool unchanged = knownShapes && results.size() == previous->size()
+        && std::all_of(results.cbegin(), results.cend(), [&](const auto &entry) {
+            const auto old = previous->constFind(entry.path);
+            return old != previous->cend() && old->size == entry.size && old->modified == entry.modified
+                && old->shapeSignature == entry.shapeSignature && old->triangles == entry.triangles;
+        });
+    if (unchanged) {
+        for (auto &entry : results)
+            entry.duplicateOf = previous->value(entry.path).duplicateOf;
+    } else {
+        markDuplicatesWithGeometry(results, geometry);
+    }
     return results;
 }
 
@@ -665,7 +703,9 @@ QString Library::categorize(const QString &path, QStringList *tags) {
     return categorizePath(path, {}, tags);
 }
 
-void Library::markDuplicates(QVector<LibraryEntry> &entries) {
+namespace {
+
+void markDuplicatesWithGeometry(QVector<LibraryEntry> &entries, const QHash<QString, MeshData> &geometry) {
     for (LibraryEntry &e : entries)
         e.duplicateOf.clear();
 
@@ -677,33 +717,59 @@ void Library::markDuplicates(QVector<LibraryEntry> &entries) {
         return entries[a].path < entries[b].path;
     });
 
-    QHash<QString, QString> firstByKey;
-    for (int idx : order) {
-        LibraryEntry &e = entries[idx];
-        if (e.size <= 0)
+    QHash<qint64, int> sizeCounts;
+    for (const auto &entry : std::as_const(entries))
+        if (entry.size > 0)
+            ++sizeCounts[entry.size];
+    QHash<QByteArray, QString> firstByHash;
+    QHash<QByteArray, QVector<int>> shapeCandidates;
+    for (const int idx : order) {
+        auto &entry = entries[idx];
+        if (sizeCounts.value(entry.size) > 1) {
+            QFile file(entry.path);
+            QCryptographicHash hash(QCryptographicHash::Sha256);
+            if (file.open(QIODevice::ReadOnly) && hash.addData(&file)) {
+                const auto key = hash.result();
+                const auto known = firstByHash.constFind(key);
+                if (known != firstByHash.cend()) {
+                    entry.duplicateOf = known.value();
+                    continue;
+                }
+                firstByHash.insert(key, entry.path);
+            }
+        }
+        if (entry.shapeSignature.isEmpty())
             continue;
-
-        QString key;
-        if (e.triangles >= 0) {
-            // A binary STL's size follows from its triangle count alone, so
-            // size + triangles matches unrelated parts (6302 vs 6303
-            // bearings). The bounding box and volume tell them apart.
-            key = QStringLiteral("tri:%1:%2:%3:%4:%5:%6")
-                      .arg(e.size).arg(e.triangles)
-                      .arg(qRound(e.dims.x() * 100)).arg(qRound(e.dims.y() * 100))
-                      .arg(qRound(e.dims.z() * 100)).arg(qRound64(e.volumeMm3));
-        } else {
-            const QString stem = QFileInfo(e.name).completeBaseName().toLower();
-            key = QStringLiteral("stem:%1:%2").arg(e.size).arg(stem);
-        }
-
-        const auto it = firstByKey.constFind(key);
-        if (it == firstByKey.cend()) {
-            firstByKey.insert(key, e.path);
-        } else if (it.value() != e.path) {
-            e.duplicateOf = it.value();
-        }
+        shapeCandidates[entry.shapeSignature].append(idx);
     }
+    auto groups = shapeCandidates.values();
+    groups.removeIf([](const auto &group) { return group.size() < 2; });
+    auto *rows = entries.data();
+    const auto meshFor = [&geometry](const QString &path) {
+        const auto known = geometry.constFind(path);
+        return known == geometry.cend() ? MeshLoader::loadForShape(path) : known.value();
+    };
+    QThreadPool comparisons;
+    comparisons.setMaxThreadCount(2);
+    QtConcurrent::blockingMap(&comparisons, groups, [&](auto &candidates) {
+        while (candidates.size() > 1) {
+            const auto keeper = candidates.takeFirst();
+            const auto shape = meshFor(rows[keeper].path);
+            candidates.removeIf([&](int idx) {
+                auto &entry = rows[idx];
+                if (!MeshLoader::sameShape(shape, meshFor(entry.path)))
+                    return false;
+                entry.duplicateOf = rows[keeper].path;
+                return true;
+            });
+        }
+    });
+}
+
+} // namespace
+
+void Library::markDuplicates(QVector<LibraryEntry> &entries) {
+    markDuplicatesWithGeometry(entries, {});
 }
 
 QStringList Library::healthFlags(const LibraryEntry &entry) {
@@ -794,6 +860,7 @@ void Library::load() {
     QFile libFile(m_dataDir + "/library.json");
     if (libFile.open(QIODevice::ReadOnly)) {
         const QJsonDocument doc = QJsonDocument::fromJson(libFile.readAll());
+        const bool currentIndex = doc.object().value("version").toInt() == kIndexVersion;
         const QJsonArray arr = doc.isArray() ? doc.array() : doc.object().value("entries").toArray();
         m_entries.reserve(arr.size());
         for (const QJsonValue &val : arr) {
@@ -820,7 +887,10 @@ void Library::load() {
             }
             e.volumeMm3 = obj.value("volumeMm3").toDouble(-1.0);
             e.manifold = obj.value("manifold").toInt(-1);
-            e.duplicateOf = obj.value("duplicateOf").toString();
+            if (currentIndex) {
+                e.duplicateOf = obj.value("duplicateOf").toString();
+                e.shapeSignature = obj.value("shapeSignature").toString().toLatin1();
+            }
             for (const QJsonValue &h : obj.value("health").toArray())
                 e.health.append(h.toString());
             e.favorite = obj.value("favorite").toBool(false) || configFavorites.value(e.path, false);
@@ -854,12 +924,13 @@ void Library::save() const {
         obj.insert("category", e.category);
         obj.insert("tags", QJsonArray::fromStringList(e.tags));
         obj.insert("size", e.size);
-        obj.insert("modified", e.modified.isValid() ? e.modified.toString(Qt::ISODate) : QString());
+        obj.insert("modified", e.modified.isValid() ? e.modified.toString(Qt::ISODateWithMs) : QString());
         obj.insert("triangles", e.triangles);
         obj.insert("dims", QJsonArray{e.dims.x(), e.dims.y(), e.dims.z()});
         obj.insert("volumeMm3", e.volumeMm3);
         obj.insert("manifold", e.manifold);
         obj.insert("duplicateOf", e.duplicateOf);
+        obj.insert("shapeSignature", QString::fromLatin1(e.shapeSignature));
         obj.insert("health", QJsonArray::fromStringList(e.health));
         obj.insert("favorite", e.favorite);
         obj.insert("categoryManual", e.categoryManual);
@@ -883,7 +954,7 @@ void Library::save() const {
 
     QSaveFile libSave(m_dataDir + "/library.json");
     if (libSave.open(QIODevice::WriteOnly)) {
-        libSave.write(QJsonDocument(entriesArray).toJson(QJsonDocument::Indented));
+        libSave.write(QJsonDocument(QJsonObject{{"version", kIndexVersion}, {"entries", entriesArray}}).toJson(QJsonDocument::Indented));
         libSave.commit();
     }
 }
@@ -1105,7 +1176,7 @@ void Library::addPaths(const QStringList &paths) {
         entry.modified = file.lastModified();
         entry.category = categorizePath(absolute, m_directories, &entry.tags);
         if (entry.size <= kMaxInspectSizeBytes) {
-            const auto stats = MeshLoader::stats(absolute);
+            const auto stats = MeshLoader::statsWithShape(absolute, entry.shapeSignature);
             if (stats.ok()) {
                 entry.triangles = stats.triangles;
                 entry.dims = stats.size();

@@ -27,6 +27,7 @@ struct LibraryEntry {
     QStringList health;        // human readable warnings
     bool favorite = false;
     bool categoryManual = false;
+    QByteArray shapeSignature;
 };
 
 class Library : public QAbstractListModel {

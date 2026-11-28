@@ -43,6 +43,8 @@ MeshData load(const QString &path);
 // on truncated or hostile files, and must cap memory (reject > 2 GiB files
 // or > 50M triangles with an error).
 MeshStats stats(const QString &path);
+MeshStats statsWithShape(const QString &path, QByteArray &signature, MeshData *geometry = nullptr);
+MeshData loadForShape(const QString &path);
 
 // v2 phase 2 (codex): a 3MF's build items as separate meshes, transforms
 // applied, for the STL exporter. `name` is the object's name attribute or

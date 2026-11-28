@@ -13,6 +13,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLockFile>
+#include <QMap>
 #include <QRegularExpression>
 #include <QSet>
 #include <QUrl>
@@ -20,6 +21,7 @@
 
 #include <algorithm>
 #include <exception>
+#include <limits>
 
 namespace {
 
@@ -154,6 +156,87 @@ QString moveName(const QFileInfo &file)
     if (cleaned.isEmpty())
         return file.fileName();
     return file.suffix().isEmpty() ? cleaned : cleaned + u'.' + file.suffix();
+}
+
+const QRegularExpression &platePrefix()
+{
+    static const QRegularExpression prefix(QStringLiteral(R"(^obj_([0-9]+)(?:_|$))"),
+                                          QRegularExpression::CaseInsensitiveOption);
+    return prefix;
+}
+
+const QRegularExpression &plateCount()
+{
+    static const QRegularExpression suffix(QStringLiteral(R"( x([1-9][0-9]*)$)"),
+                                          QRegularExpression::CaseInsensitiveOption);
+    return suffix;
+}
+
+qint64 representedCopies(const QString &path)
+{
+    return std::max<qint64>(1, plateCount().match(FileOps::decodeDownloadName(QFileInfo(path).completeBaseName())).captured(1).toLongLong());
+}
+
+bool browserCopy(const QString &path)
+{
+    static const QRegularExpression suffix(QStringLiteral(R"((?:\s*\([0-9]+\)|\s*-\s*copy(?:\s*\([0-9]+\))?)$)"),
+                                           QRegularExpression::CaseInsensitiveOption);
+    return suffix.match(FileOps::decodeDownloadName(QFileInfo(path).completeBaseName())).hasMatch();
+}
+
+QString plateBase(const QString &path)
+{
+    const QFileInfo file(path);
+    auto name = FileOps::decodeDownloadName(file.completeBaseName());
+    const bool numbered = platePrefix().match(name).hasMatch();
+    name.remove(platePrefix()).remove(plateCount());
+    static const QRegularExpression suffix(QStringLiteral(R"((?:\.obj|\s+[0-9]+)$)"),
+                                           QRegularExpression::CaseInsensitiveOption);
+    while (suffix.match(name).hasMatch())
+        name.remove(suffix);
+    if (name.trimmed().isEmpty() && numbered) {
+        name = FileOps::decodeDownloadName(file.dir().dirName());
+        static const QRegularExpression folderSuffix(QStringLiteral(R"((?:_|\s)+stls$)"),
+                                                     QRegularExpression::CaseInsensitiveOption);
+        name.remove(folderSuffix);
+    }
+    name = folderName(name);
+    return name.isEmpty() ? file.completeBaseName() : name;
+}
+
+bool samePlateName(const QString &a, const QString &b)
+{
+    return QFileInfo(a).absolutePath() == QFileInfo(b).absolutePath() && !browserCopy(a) && !browserCopy(b)
+        && plateBase(a).compare(plateBase(b), Qt::CaseInsensitive) == 0;
+}
+
+bool sameExtension(const QString &a, const QString &b)
+{
+    return QFileInfo(a).suffix().compare(QFileInfo(b).suffix(), Qt::CaseInsensitive) == 0;
+}
+
+QString plateName(const QString &path, qint64 copies)
+{
+    const auto extension = QFileInfo(path).suffix();
+    return QStringLiteral("%1 x%2.%3").arg(plateBase(path)).arg(copies).arg(extension);
+}
+
+bool preferPlateKeeper(const QString &left, const QString &right)
+{
+    const auto a = QFileInfo(left).fileName(), b = QFileInfo(right).fileName();
+    const auto number = [](const QString &name) {
+        bool ok;
+        const auto index = platePrefix().match(name).captured(1).toLongLong(&ok);
+        return ok ? index : std::numeric_limits<qint64>::max();
+    };
+    if (number(a) != number(b))
+        return number(a) < number(b);
+    return a.size() != b.size() ? a.size() < b.size() : left < right;
+}
+
+void addCopies(qint64 &total, qint64 count)
+{
+    total += std::min(count, std::numeric_limits<qint64>::max() - total);
 }
 
 QString importProjectKey(const QString &path, const QStringList &imports)
@@ -458,7 +541,8 @@ QVariantList Vault::plan() const
     QVariantList rows;
     for (const auto &row : m_plan)
         rows.append(QVariantMap{{"kind", row.kind}, {"path", row.path}, {"target", row.target},
-                                {"reason", row.reason}, {"size", row.size}, {"selected", row.selected}});
+                                {"reason", row.reason}, {"size", row.size}, {"selected", row.selected},
+                                {"keepAs", row.keepAs}, {"group", row.group}});
     return rows;
 }
 
@@ -669,8 +753,11 @@ void Vault::exportStlTo(const QString &threeMfPath, const QString &directory, bo
         if (!work.begin(tr("Exported %1").arg(name)))
             return;
         work.progress(name, false);
-        if (work.exportFile(path, out, trashSource))
+        if (work.exportFile(path, out, trashSource)) {
             work.success = tr("Exported %1").arg(name);
+            if (work.reusedExports > 0)
+                work.success += QStringLiteral(" · ") + tr("Reused %n verified STL(s)", nullptr, work.reusedExports);
+        }
         work.progress(name, true);
     });
 }
@@ -773,7 +860,23 @@ void Vault::applyPlan()
         emit finished(false, tr("Choose at least one cleanup change."));
         return;
     }
-    startWork(selected.size(), [selected](Work &work) {
+    QSet<QString> beingTrashed;
+    for (const auto &row : std::as_const(selected)) {
+        if (row.kind == "duplicate" || row.kind == "placeholder" || row.kind == "platecopy")
+            beingTrashed.insert(row.path);
+    }
+    // The cleanup duplicate rule spans folders. Reuse existing indexed STLs that
+    // the reviewed plan retains, including files it will organize later.
+    QStringList retainedStls;
+    if (m_library) {
+        for (const auto &entry : m_library->entries()) {
+            if (entry.ext.compare("stl", Qt::CaseInsensitive) == 0 && !beingTrashed.contains(entry.path)
+                && canModify(entry.path))
+                retainedStls.append(entry.path);
+        }
+    }
+    std::sort(retainedStls.begin(), retainedStls.end());
+    startWork(selected.size(), [selected, retainedStls](Work &work) {
         if (!work.begin(tr("Cleanup: %n change(s)", nullptr, selected.size())))
             return;
 
@@ -782,7 +885,22 @@ void Vault::applyPlan()
             QStringList outputs;
         };
         QHash<QString, Conversion> converted;
-        QStringList batchFiles;
+        QStringList batchFiles = retainedStls;
+        QMap<QString, qint64> trashedPlateCopies;
+        QSet<QString> discardedPlatePaths;
+        QHash<QString, QString> renamedPlatePaths;
+        const auto renamePlateKeepers = [&] {
+            // Completed trashes remain undoable even if the user canceled the remaining rows.
+            for (auto it = trashedPlateCopies.cbegin(); it != trashedPlateCopies.cend(); ++it) {
+                const auto &keeper = it.key();
+                auto count = representedCopies(keeper);
+                addCopies(count, it.value());
+                const auto target = FileOps::uniquePath(QFileInfo(keeper).absolutePath(), plateName(keeper, count));
+                if (work.move(keeper, target))
+                    renamedPlatePaths.insert(keeper, target);
+            }
+            trashedPlateCopies.clear();
+        };
         int applied = 0;
         for (const auto &row : selected) {
             if (work.canceled->load()) {
@@ -807,24 +925,44 @@ void Vault::applyPlan()
                 const auto keeper = wasConverted ? archived->source.storedPath : row.target;
                 const bool outputPresent = !wasConverted || std::all_of(archived->outputs.cbegin(),
                     archived->outputs.cend(), [](const auto &output) { return safePath(output) && QFileInfo(output).isFile(); });
-                if (outputPresent && safePath(keeper) && identical(row.path, keeper))
+                if (outputPresent && safePath(keeper) && sameExtension(row.path, row.target)
+                    && (identical(row.path, keeper)
+                        || MeshLoader::sameShape(MeshLoader::loadForShape(row.path), MeshLoader::loadForShape(keeper))))
                     ok = !work.discard(row.path, "duplicate").id.isEmpty();
                 else
                     work.errors.append(tr("Duplicate changed or its kept copy is missing: %1").arg(row.path));
+            } else if (row.kind == "platecopy") {
+                if (writable(row.path, work.roots) && writable(row.target, work.roots)
+                    && sameExtension(row.path, row.target) && samePlateName(row.path, row.target)
+                    && MeshLoader::sameShape(MeshLoader::loadForShape(row.target), MeshLoader::loadForShape(row.path))) {
+                    ok = !work.discard(row.path, "platecopy").id.isEmpty();
+                    if (ok) {
+                        addCopies(trashedPlateCopies[row.target], representedCopies(row.path));
+                        discardedPlatePaths.insert(row.path);
+                    }
+                } else {
+                    work.errors.append(tr("Plate copy changed or its kept file is missing: %1").arg(row.path));
+                }
             } else if (row.kind == "placeholder") {
                 if (writable(row.path, work.roots) && placeholder(row.path))
                     ok = !work.discard(row.path, "placeholder").id.isEmpty();
                 else
                     work.errors.append(tr("File is no longer a placeholder: %1").arg(row.path));
             } else if (row.kind == "move") {
-                const QFileInfo target(row.target);
-                const auto destination = FileOps::uniquePath(target.absolutePath(), target.fileName());
-                ok = work.move(row.path, destination, true);
+                renamePlateKeepers();
+                if (!discardedPlatePaths.contains(row.path)) {
+                    const auto from = renamedPlatePaths.value(row.path, row.path);
+                    const QFileInfo target(row.target);
+                    const auto name = from == row.path ? target.fileName() : QFileInfo(from).fileName();
+                    const auto destination = FileOps::uniquePath(target.absolutePath(), name);
+                    ok = work.move(from, destination, true);
+                }
             }
             if (ok)
                 ++applied;
             work.progress(name, true);
         }
+        renamePlateKeepers();
         work.success = tr("Applied %n cleanup change(s)", nullptr, applied);
         if (work.reusedExports > 0)
             work.success += QStringLiteral(" · ") + tr("Reused %n verified STL(s)", nullptr, work.reusedExports);
@@ -875,42 +1013,99 @@ QVector<PlanItem> Vault::makePlan(const QVector<LibraryEntry> &entries, const QS
             candidates.insert(entry.duplicateOf);
         }
     }
-    QHash<QPair<qint64, QByteArray>, QVector<const LibraryEntry *>> copies;
+    const auto preferDuplicate = [&](const QString &a, const QString &b) {
+        const bool aManaged = FileOps::isInside(a, {root}), bManaged = FileOps::isInside(b, {root});
+        if (aManaged != bManaged)
+            return aManaged;
+        if (browserCopy(a) != browserCopy(b))
+            return !browserCopy(a);
+        const auto an = QFileInfo(a).fileName(), bn = QFileInfo(b).fileName();
+        return an.size() != bn.size() ? an.size() < bn.size() : a < b;
+    };
+
+    QMap<QPair<QString, QByteArray>, QStringList> exactGroups;
     for (const auto &path : candidates) {
-        const auto *entry = byPath.value(path);
         const QFileInfo file(path);
-        if (!entry || !file.isFile() || !safePath(path))
+        if (!byPath.contains(path) || !file.isFile() || !safePath(path))
             continue;
         const auto hash = digest(path);
         if (!hash.isEmpty())
-            copies[{file.size(), hash}].append(entry);
+            exactGroups[{file.suffix().toLower(), hash}].append(path);
     }
-
     QHash<QString, QString> duplicates;
-    for (const auto &group : std::as_const(copies)) {
-        if (group.size() < 2)
-            continue;
-        const auto kept = *std::min_element(group.cbegin(), group.cend(), [&](const auto *a, const auto *b) {
-            const auto aManaged = FileOps::isInside(a->path, {root});
-            const auto bManaged = FileOps::isInside(b->path, {root});
-            if (aManaged != bManaged)
-                return aManaged;
-            if (a->modified != b->modified && a->modified.isValid() && b->modified.isValid())
-                return a->modified < b->modified;
-            if (a->modified.isValid() != b->modified.isValid())
-                return a->modified.isValid();
-            return a->path < b->path;
-        });
-        for (const auto *entry : group) {
-            if (entry != kept)
-                duplicates.insert(entry->path, kept->path);
-        }
+    for (auto paths : std::as_const(exactGroups)) {
+        std::sort(paths.begin(), paths.end(), preferDuplicate);
+        for (qsizetype i = 1; i < paths.size(); ++i)
+            duplicates.insert(paths.at(i), paths.first());
     }
 
     QVector<const LibraryEntry *> ordered;
-    for (const auto &entry : entries)
+    QMap<QPair<QString, QByteArray>, QStringList> shapeGroups;
+    for (const auto &entry : entries) {
         ordered.append(&entry);
+        const QFileInfo file(entry.path);
+        if (!entry.shapeSignature.isEmpty() && !duplicates.contains(entry.path)
+            && file.isFile() && safePath(entry.path))
+            shapeGroups[{file.suffix().toLower(), entry.shapeSignature}].append(entry.path);
+    }
     std::sort(ordered.begin(), ordered.end(), [](const auto *a, const auto *b) { return a->path < b->path; });
+    QVector<PlanItem> plateRows;
+    for (auto paths : std::as_const(shapeGroups)) {
+        std::sort(paths.begin(), paths.end(), preferDuplicate);
+        while (paths.size() > 1) {
+            auto keeper = paths.takeFirst();
+            const auto mesh = MeshLoader::loadForShape(keeper);
+            QStringList matching;
+            for (auto it = paths.begin(); it != paths.end();) {
+                if (MeshLoader::sameShape(mesh, MeshLoader::loadForShape(*it))) {
+                    matching.append(*it);
+                    it = paths.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+            if (matching.isEmpty())
+                continue;
+            const bool canGroupPlate = QFileInfo(keeper).suffix().compare("3mf", Qt::CaseInsensitive) != 0
+                && writable(keeper, roots);
+            const auto plateMember = [&](const QString &path) {
+                return canGroupPlate && writable(path, roots) && samePlateName(keeper, path);
+            };
+            // Within a plate keep the lowest object number, independently of the duplicate ordering.
+            if (canGroupPlate) {
+                auto preferred = keeper;
+                for (const auto &path : matching) {
+                    if (plateMember(path) && preferPlateKeeper(path, preferred))
+                        preferred = path;
+                }
+                if (preferred != keeper) {
+                    matching[matching.indexOf(preferred)] = keeper;
+                    keeper = preferred;
+                }
+            }
+            QStringList platePaths;
+            auto count = representedCopies(keeper);
+            for (const auto &path : matching) {
+                if (plateMember(path)) {
+                    platePaths.append(path);
+                    addCopies(count, representedCopies(path));
+                } else {
+                    duplicates.insert(path, keeper);
+                }
+            }
+            std::sort(platePaths.begin(), platePaths.end(), preferPlateKeeper);
+            for (const auto &path : platePaths) {
+                plateRows.append({"platecopy", path, keeper, tr("Same part as %1 (plate copy)").arg(plateBase(keeper)),
+                                  QFileInfo(path).size(), false, plateName(keeper, count), keeper});
+            }
+        }
+    }
+    // An exact copy may originally have pointed at a file now superseded by a shape match.
+    for (auto &target : duplicates) {
+        while (duplicates.contains(target))
+            target = duplicates.value(target);
+    }
+
     QHash<QString, QString> projectDirs;
     QHash<QString, int> projectPriorities;
     for (const auto *entry : std::as_const(ordered)) {
@@ -934,7 +1129,7 @@ QVector<PlanItem> Vault::makePlan(const QVector<LibraryEntry> &entries, const QS
             continue;
         const auto duplicate = duplicates.value(path);
         if (!duplicate.isEmpty()) {
-            duplicateRows.append({"duplicate", path, duplicate, tr("Byte-identical copy"), file.size()});
+            duplicateRows.append({"duplicate", path, duplicate, tr("Same part as %1").arg(QFileInfo(duplicate).fileName()), file.size()});
             continue;
         }
         if (placeholder(path, entry)) {
@@ -956,6 +1151,7 @@ QVector<PlanItem> Vault::makePlan(const QVector<LibraryEntry> &entries, const QS
         }
     }
     exports += duplicateRows;
+    exports += plateRows;
     exports += placeholders;
     exports += moves;
     return exports;

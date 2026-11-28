@@ -56,7 +56,8 @@ using Triangle = std::array<int, 3>;
 
 class MeshAccumulator {
 public:
-    explicit MeshAccumulator(bool keepGeometry) : m_keepGeometry(keepGeometry) {}
+    explicit MeshAccumulator(bool keepGeometry, bool keepPositions = false, bool positionsOnly = false)
+        : m_keepGeometry(keepGeometry), m_keepPositions(keepGeometry || keepPositions), m_positionsOnly(positionsOnly) {}
 
     bool append(const QVector3D &a, const QVector3D &b, const QVector3D &c)
     {
@@ -65,6 +66,16 @@ public:
                 + m_data.positions.size() * 8LL >= MaxWorkingBytes) {
             m_limitExceeded = true;
             return false;
+        }
+
+        if (m_positionsOnly) {
+            for (const auto &point : {a, b, c}) {
+                if (!std::isfinite(point.x()) || !std::isfinite(point.y()) || !std::isfinite(point.z()))
+                    return false;
+                m_data.positions.append({point.x(), point.y(), point.z()});
+            }
+            ++m_data.stats.triangles;
+            return true;
         }
 
         quint32 ids[3];
@@ -85,7 +96,7 @@ public:
                                std::round(double(p.z()) * 100000)};
             const auto id = m_vertices.size();
             ids[index++] = m_vertices.tryEmplace(key, quint32(id)).iterator.value();
-            if (m_keepGeometry)
+            if (m_keepPositions)
                 m_data.positions.append({p.x(), p.y(), p.z()});
         }
 
@@ -134,6 +145,8 @@ public:
 
 private:
     bool m_keepGeometry;
+    bool m_keepPositions;
+    bool m_positionsOnly;
     bool m_limitExceeded = false;
     MeshData m_data;
     QHash<PointKey, quint32> m_vertices;
@@ -1012,7 +1025,7 @@ MeshData failure(const QString &message)
     return data;
 }
 
-MeshData read(const QString &path, bool keepGeometry, QVector<MeshLoader::NamedMesh> *parts = nullptr)
+MeshData read(const QString &path, bool keepGeometry, QVector<MeshLoader::NamedMesh> *parts = nullptr, bool keepPositions = false, bool positionsOnly = false)
 {
     const QFileInfo info(path);
     const auto extension = info.suffix().toLower();
@@ -1027,7 +1040,7 @@ MeshData read(const QString &path, bool keepGeometry, QVector<MeshLoader::NamedM
     if (file.size() > MaxFileSize)
         return failure(tr("The mesh file exceeds the 2 GiB size limit."));
 
-    MeshAccumulator mesh(keepGeometry);
+    MeshAccumulator mesh(keepGeometry, keepPositions, positionsOnly);
     bool valid;
     bool limit = false;
     if (extension == "stl") {
@@ -1051,10 +1064,10 @@ MeshData read(const QString &path, bool keepGeometry, QVector<MeshLoader::NamedM
     return mesh.finish();
 }
 
-MeshData readSafely(const QString &path, bool keepGeometry)
+MeshData readSafely(const QString &path, bool keepGeometry, bool keepPositions = false, bool positionsOnly = false)
 {
     try {
-        return read(path, keepGeometry);
+        return read(path, keepGeometry, nullptr, keepPositions, positionsOnly);
     } catch (const std::bad_alloc &) {
         return failure(tr("There is not enough memory to load the mesh."));
     }
@@ -1082,6 +1095,21 @@ MeshStats MeshLoader::stats(const QString &path)
     return readSafely(path, false).stats;
 }
 
+MeshStats MeshLoader::statsWithShape(const QString &path, QByteArray &signature, MeshData *geometry)
+{
+    auto mesh = readSafely(path, false, true);
+    signature = shapeSignature(mesh);
+    const auto stats = mesh.stats;
+    if (geometry)
+        *geometry = std::move(mesh);
+    return stats;
+}
+
+MeshData MeshLoader::loadForShape(const QString &path)
+{
+    return readSafely(path, false, true, true);
+}
+
 QVector<MeshLoader::NamedMesh> MeshLoader::loadParts(const QString &path, QString *error)
 {
     QVector<NamedMesh> parts;
@@ -1105,6 +1133,347 @@ QVector<MeshLoader::NamedMesh> MeshLoader::loadParts(const QString &path, QStrin
     return data.ok() ? parts : QVector<NamedMesh>();
 }
 
-// Stubs — codex implements (phase 2.1).
-QByteArray MeshLoader::shapeSignature(const MeshData &) { return {}; }
-bool MeshLoader::sameShape(const MeshData &, const MeshData &, double) { return false; }
+namespace {
+
+using ShapePoint = std::array<double, 3>;
+using ShapeAxes = std::array<ShapePoint, 3>;
+
+double dot(const ShapePoint &a, const ShapePoint &b)
+{
+    return a[0]*b[0] + a[1]*b[1] + a[2]*b[2];
+}
+
+ShapePoint subtract(const ShapePoint &a, const ShapePoint &b)
+{
+    return {a[0]-b[0], a[1]-b[1], a[2]-b[2]};
+}
+
+ShapePoint scaled(const ShapePoint &a, double s)
+{
+    return {a[0]*s, a[1]*s, a[2]*s};
+}
+
+ShapePoint cross(const ShapePoint &a, const ShapePoint &b)
+{
+    return {a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]};
+}
+
+struct ShapeFrame {
+    ShapePoint center{}, variance{};
+    ShapeAxes axes{};
+    bool valid = false;
+
+    bool ambiguous() const {
+        return variance[0] - variance[1] < variance[0] * 1e-4
+            || variance[1] - variance[2] < variance[0] * 1e-4;
+    }
+};
+
+ShapePoint pointAt(const MeshData &mesh, qsizetype i)
+{
+    const auto *p = mesh.positions.constData() + i;
+    return {p[0], p[1], p[2]};
+}
+
+ShapeFrame frameFor(const MeshData &mesh)
+{
+    ShapeFrame frame;
+    if (!mesh.ok() || mesh.positions.isEmpty() || mesh.positions.size() % 9)
+        return frame;
+    const auto origin = pointAt(mesh, 0);
+    const double n = mesh.positions.size() / 3;
+    ShapeAxes cov{};
+    ShapePoint mean{};
+    for (qsizetype i = 0; i < mesh.positions.size(); i += 3) {
+        const auto p = subtract(pointAt(mesh, i), origin);
+        for (int j = 0; j < 3; ++j) {
+            mean[j] += p[j];
+            for (int k = j; k < 3; ++k)
+                cov[j][k] += p[j] * p[k];
+        }
+    }
+    for (int j = 0; j < 3; ++j) {
+        frame.center[j] = origin[j] + mean[j] / n;
+        for (int k = j; k < 3; ++k)
+            cov[k][j] = cov[j][k] = (cov[j][k] - mean[j] * mean[k] / n) / n;
+    }
+    if (!std::isfinite(cov[0][0] + cov[1][1] + cov[2][2]))
+        return frame;
+
+    ShapeAxes vectors{{{1,0,0}, {0,1,0}, {0,0,1}}};
+    // Jacobi rotations diagonalize a symmetric 3x3 covariance matrix.
+    for (int sweep = 0; sweep < 24; ++sweep) {
+        int p = 0, q = 1;
+        if (std::abs(cov[0][2]) > std::abs(cov[p][q])) { p = 0; q = 2; }
+        if (std::abs(cov[1][2]) > std::abs(cov[p][q])) { p = 1; q = 2; }
+        const double pq = cov[p][q];
+        if (std::abs(pq) <= (std::abs(cov[0][0]) + std::abs(cov[1][1]) + std::abs(cov[2][2])) * 1e-15)
+            break;
+        const double angle = 0.5 * std::atan2(2 * pq, cov[q][q] - cov[p][p]);
+        const double c = std::cos(angle), s = std::sin(angle);
+        const double pp = cov[p][p], qq = cov[q][q];
+        cov[p][p] = c*c*pp - 2*c*s*pq + s*s*qq;
+        cov[q][q] = s*s*pp + 2*c*s*pq + c*c*qq;
+        for (int k = 0; k < 3; ++k) {
+            if (k != p && k != q) {
+                const double kp = cov[k][p], kq = cov[k][q];
+                cov[k][p] = cov[p][k] = c * kp - s * kq;
+                cov[k][q] = cov[q][k] = s * kp + c * kq;
+            }
+            const double vp = vectors[k][p], vq = vectors[k][q];
+            vectors[k][p] = c * vp - s * vq;
+            vectors[k][q] = s * vp + c * vq;
+        }
+        cov[p][q] = cov[q][p] = 0;
+    }
+    std::array<int, 3> order{0,1,2};
+    std::sort(order.begin(), order.end(), [&](int a, int b) { return cov[a][a] > cov[b][b]; });
+    for (int j = 0; j < 3; ++j) {
+        const int col = order[j];
+        frame.variance[j] = std::max(0.0, cov[col][col]);
+        frame.axes[j] = {vectors[0][col], vectors[1][col], vectors[2][col]};
+    }
+    frame.axes[2] = cross(frame.axes[0], frame.axes[1]);
+    frame.valid = true;
+    return frame;
+}
+
+QVector<ShapePoint> aligned(const MeshData &mesh, const ShapeFrame &frame, const ShapeAxes &axes)
+{
+    QVector<ShapePoint> points;
+    points.reserve(mesh.positions.size() / 3);
+    for (qsizetype i = 0; i < mesh.positions.size(); i += 3) {
+        const auto p = subtract(pointAt(mesh, i), frame.center);
+        points.append({dot(p, axes[0]), dot(p, axes[1]), dot(p, axes[2])});
+    }
+    return points;
+}
+
+PointKey bucket(const ShapePoint &point, double tol)
+{
+    return {std::floor(point[0]/tol), std::floor(point[1]/tol), std::floor(point[2]/tol)};
+}
+
+using ShapeGrid = QMultiHash<PointKey, qsizetype>;
+
+ShapeGrid shapeGrid(const QVector<ShapePoint> &points, double tol)
+{
+    ShapeGrid grid;
+    for (qsizetype i = 0; i < points.size(); ++i)
+        grid.insert(bucket(points.at(i), tol), i);
+    return grid;
+}
+
+bool pointNear(const ShapePoint &point, const QVector<ShapePoint> &other, const ShapeGrid &grid, double tol)
+{
+    const auto nearCell = [&](const PointKey &key) {
+        for (auto it = grid.constFind(key); it != grid.cend() && it.key() == key; ++it) {
+            const auto delta = subtract(point, other.at(it.value()));
+            if (dot(delta, delta) <= tol * tol)
+                return true;
+        }
+        return false;
+    };
+    const auto key = bucket(point, tol);
+    if (nearCell(key))
+        return true;
+    for (int x = -1; x <= 1; ++x)
+        for (int y = -1; y <= 1; ++y)
+            for (int z = -1; z <= 1; ++z)
+                if (nearCell({key.x + x, key.y + y, key.z + z}))
+                    return true;
+    return false;
+}
+
+bool allNear(const QVector<ShapePoint> &points, const QVector<ShapePoint> &other,
+             const ShapeGrid &grid, double tol)
+{
+    return std::all_of(points.cbegin(), points.cend(), [&](const auto &point) {
+        return pointNear(point, other, grid, tol);
+    });
+}
+
+ShapeAxes anchorAxes(const ShapePoint &first, const ShapePoint &second)
+{
+    const auto x = scaled(first, 1 / std::sqrt(dot(first, first)));
+    const auto perpendicular = subtract(second, scaled(x, dot(second, x)));
+    const auto y = scaled(perpendicular, 1 / std::sqrt(dot(perpendicular, perpendicular)));
+    return {x, y, cross(x, y)};
+}
+
+bool matchingVertexOrder(const MeshData &a, const MeshData &b, double tolerance)
+{
+    if (!a.ok() || !b.ok() || a.positions.isEmpty() || a.positions.size() % 9)
+        return false;
+    if (a.positions == b.positions)
+        return true;
+    const auto ao = pointAt(a, 0), bo = pointAt(b, 0);
+    qsizetype farthest = 0, side = 0;
+    double length = 0, area = 0;
+    for (qsizetype i = 3; i < a.positions.size(); i += 3) {
+        const auto p = subtract(pointAt(a, i), ao);
+        const double current = dot(p, p);
+        if (current > length) {
+            length = current;
+            farthest = i;
+        }
+    }
+    const auto ax = subtract(pointAt(a, farthest), ao);
+    for (qsizetype i = 3; i < a.positions.size(); i += 3) {
+        const auto p = cross(ax, subtract(pointAt(a, i), ao));
+        const double current = dot(p, p);
+        if (current > area) {
+            area = current;
+            side = i;
+        }
+    }
+    const auto ay = subtract(pointAt(a, side), ao);
+    const auto bx = subtract(pointAt(b, farthest), bo), by = subtract(pointAt(b, side), bo);
+    const auto otherArea = cross(bx, by);
+    if (area <= 0 || dot(otherArea, otherArea) <= 0)
+        return false;
+    const auto aa = anchorAxes(ax, ay), ba = anchorAxes(bx, by);
+    const double squaredTolerance = tolerance * tolerance;
+    for (qsizetype i = 0; i < a.positions.size(); i += 3) {
+        const auto p = subtract(pointAt(a, i), ao), q = subtract(pointAt(b, i), bo);
+        double difference = 0;
+        for (int axis = 0; axis < 3; ++axis) {
+            const double delta = dot(p, aa[axis]) - dot(q, ba[axis]);
+            difference += delta * delta;
+        }
+        if (!(difference <= squaredTolerance))
+            return false;
+    }
+    return true;
+}
+
+} // namespace
+
+QByteArray MeshLoader::shapeSignature(const MeshData &mesh)
+{
+    const auto frame = frameFor(mesh);
+    if (!frame.valid)
+        return {};
+    QByteArray key = QByteArray::number(mesh.positions.size() / 9);
+    // RMS extents remain invariant even when equal eigenvalues leave the PCA axes undetermined.
+    for (const auto variance : frame.variance)
+        key += ':' + QByteArray::number(variance < frame.variance[0] * 1e-12 ? 0 : std::sqrt(variance), 'g', 3);
+    key += ':' + QByteArray::number(mesh.stats.manifold ? mesh.stats.volumeMm3 : 0, 'g', 3);
+    if (!frame.ambiguous() && frame.variance[2] > frame.variance[0] * 1e-8) {
+        ShapePoint skew{};
+        for (qsizetype i = 0; i < mesh.positions.size(); i += 3) {
+            const auto p = subtract(pointAt(mesh, i), frame.center);
+            for (int axis = 0; axis < 3; ++axis) {
+                const double value = dot(p, frame.axes[axis]);
+                skew[axis] += value * value * value;
+            }
+        }
+        bool meaningful = true;
+        for (int axis = 0; axis < 3; ++axis)
+            meaningful &= std::abs(skew[axis]) > 0.02 * (mesh.positions.size() / 3)
+                * frame.variance[axis] * std::sqrt(frame.variance[axis]);
+        if (meaningful)
+            key += ((skew[0] < 0) ^ (skew[1] < 0) ^ (skew[2] < 0)) ? '-' : '+';
+    }
+    return key;
+}
+
+bool MeshLoader::sameShape(const MeshData &a, const MeshData &b, double tolMm)
+try
+{
+    if (a.positions.size() != b.positions.size() || !std::isfinite(tolMm) || tolMm <= 0)
+        return false;
+    // Plate exports usually preserve triangle order. Verify all corresponding
+    // vertices first, then use unordered PCA matching if the order changed.
+    if (matchingVertexOrder(a, b, tolMm))
+        return true;
+    const auto af = frameFor(a), bf = frameFor(b);
+    if (!af.valid || !bf.valid)
+        return false;
+    for (int axis = 0; axis < 3; ++axis)
+        if (std::abs(std::sqrt(af.variance[axis]) - std::sqrt(bf.variance[axis])) > 2 * tolMm)
+            return false;
+    const auto matches = [&](const auto &ap, const auto &grid, const ShapeAxes &axes) {
+        // Reject wrong frames with a small sample before projecting and hashing the full mesh.
+        const auto step = 3 * std::max(qsizetype(1), b.positions.size() / (3 * 32));
+        for (qsizetype i = 0; i < b.positions.size(); i += step) {
+            const auto p = subtract(pointAt(b, i), bf.center);
+            if (!pointNear({dot(p, axes[0]), dot(p, axes[1]), dot(p, axes[2])}, ap, grid, tolMm))
+                return false;
+        }
+        const auto bp = aligned(b, bf, axes);
+        return allNear(bp, ap, grid, tolMm) && allNear(ap, bp, shapeGrid(bp, tolMm), tolMm);
+    };
+    const auto ap = aligned(a, af, af.axes);
+    const auto grid = shapeGrid(ap, tolMm);
+    for (const int x : {1, -1}) {
+        for (const int y : {1, -1}) {
+            if (matches(ap, grid, {scaled(bf.axes[0], x), scaled(bf.axes[1], y), scaled(bf.axes[2], x*y)}))
+                return true;
+        }
+    }
+    if (!af.ambiguous() && !bf.ambiguous())
+        return false;
+
+    // Equal eigenvalues have no preferred orientation. Use intrinsic vertex pairs in that subspace.
+    const auto centered = [](const MeshData &mesh, const ShapeFrame &frame, qsizetype i) {
+        return subtract(pointAt(mesh, i), frame.center);
+    };
+    ShapePoint first{}, second{};
+    for (qsizetype i = 0; i < a.positions.size(); i += 3) {
+        const auto p = centered(a, af, i);
+        if (dot(p, p) > dot(first, first))
+            first = p;
+    }
+    for (qsizetype i = 0; i < a.positions.size(); i += 3) {
+        const auto p = centered(a, af, i);
+        const auto u = cross(first, p), v = cross(first, second);
+        if (dot(u, u) > dot(v, v))
+            second = p;
+    }
+    const auto area = cross(first, second);
+    if (dot(area, area) <= std::pow(tolMm, 4))
+        return false;
+    const double r1 = std::sqrt(dot(first, first)), r2 = std::sqrt(dot(second, second));
+    const double angle = dot(first, second);
+    const auto anchored = aligned(a, af, anchorAxes(first, second));
+    const auto anchorGrid = shapeGrid(anchored, tolMm);
+    QVector<ShapePoint> starts, ends;
+    QSet<PointKey> seenStarts, seenEnds;
+    for (qsizetype i = 0; i < b.positions.size(); i += 3) {
+        const auto p = centered(b, bf, i);
+        const double radius = std::sqrt(dot(p, p));
+        const auto key = bucket(p, tolMm / 32);
+        if (std::abs(radius - r1) <= tolMm && !seenStarts.contains(key)) {
+            starts.append(p);
+            seenStarts.insert(key);
+        }
+        if (std::abs(radius - r2) <= tolMm && !seenEnds.contains(key)) {
+            ends.append(p);
+            seenEnds.insert(key);
+        }
+    }
+    // Bound the fallback on highly tessellated near-symmetric models. An inconclusive
+    // comparison leaves the files separate.
+    constexpr int maxAnchorChecks = 512;
+    constexpr int maxPairChecks = 500000;
+    int anchorChecks = 0, pairChecks = 0;
+    const double minAreaSquared = std::pow(tolMm, 4);
+    for (const auto &start : starts) {
+        for (const auto &end : ends) {
+            if (++pairChecks > maxPairChecks)
+                return false;
+            const auto perpendicular = cross(start, end);
+            if (std::abs(dot(start, end) - angle) > tolMm * (r1 + r2)
+                || dot(perpendicular, perpendicular) <= minAreaSquared)
+                continue;
+            if (++anchorChecks > maxAnchorChecks)
+                return false;
+            if (matches(anchored, anchorGrid, anchorAxes(start, end)))
+                return true;
+        }
+    }
+    return false;
+} catch (const std::bad_alloc &) {
+    return false;
+}

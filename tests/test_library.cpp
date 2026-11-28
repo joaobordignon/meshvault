@@ -39,45 +39,26 @@ private slots:
 
     void markDuplicatesFindsEarliestPath()
     {
-        LibraryEntry a;
-        a.path = "/lib/z_folder/part_copy.stl";
-        a.name = "part_copy.stl";
-        a.size = 1084;
-        a.triangles = 20;
-
-        LibraryEntry b;
-        b.path = "/lib/a_folder/part_orig.stl";
-        b.name = "part_orig.stl";
-        b.size = 1084;
-        b.triangles = 20;
-
-        LibraryEntry c;
-        c.path = "/lib/m_folder/unique.stl";
-        c.name = "unique.stl";
-        c.size = 1084;
-        c.triangles = 24;
-
-        // Unknown triangle count falls back to matching size + lowercase filename stem.
-        LibraryEntry d1;
-        d1.path = "/lib/b/ dragon.3mf";
-        d1.name = "Dragon.3mf";
-        d1.size = 4096;
-        d1.triangles = -1;
-
-        LibraryEntry d2;
-        d2.path = "/lib/a/dragon.obj";
-        d2.name = "dragon.obj";
-        d2.size = 4096;
-        d2.triangles = -1;
-
-        QVector<LibraryEntry> entries{a, b, c, d1, d2};
-        Library::markDuplicates(entries);
-
-        QCOMPARE(entries[0].duplicateOf, QString("/lib/a_folder/part_orig.stl"));
-        QVERIFY(entries[1].duplicateOf.isEmpty());
-        QVERIFY(entries[2].duplicateOf.isEmpty());
-        QCOMPARE(entries[3].duplicateOf, QString("/lib/a/dragon.obj"));
-        QVERIFY(entries[4].duplicateOf.isEmpty());
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto early = dir.filePath("a.stl");
+        const auto late = dir.filePath("z.stl");
+        const auto different = dir.filePath("other.stl");
+        writeDummyFile(early, 134);
+        writeDummyFile(late, 134);
+        writeDummyFile(different, 134);
+        QFile edited(different);
+        QVERIFY(edited.open(QIODevice::ReadWrite));
+        QVERIFY(edited.seek(84 + 12 + 12 + 3));
+        QCOMPARE(edited.write("B", 1), 1);
+        edited.close();
+        const auto entries = Library::scanDirectories({dir.path()});
+        QHash<QString, QString> duplicates;
+        for (const auto &entry : entries)
+            duplicates.insert(entry.path, entry.duplicateOf);
+        QCOMPARE(duplicates.value(late), early);
+        QVERIFY(duplicates.value(early).isEmpty());
+        QVERIFY(duplicates.value(different).isEmpty());
     }
 
     void healthFlagsDetectsAnomalies()
