@@ -1,10 +1,10 @@
 # MeshVault v2 — spec
 
-MeshVault becomes the one place John manages 3D files: a layer over the file
+MeshVault becomes the one place to manage 3D files: a layer over the file
 system that finds, previews, tags, cleans and hands files to other tools. The
 user never needs to think about where a file lives on disk.
 
-## Decisions (agreed with John, 2026-11-27)
+## Decisions (2026-11-27)
 - **Layout**: no folder tree. Top: search bar + "Advanced" filter dropdown.
   Left: smart-view sidebar (Inbox, All, Favorites, Recent, Cleanup, Trash,
   Online, then top tags). Middle: narrow thumbnail strip/grid. Right (most of
@@ -23,7 +23,7 @@ user never needs to think about where a file lives on disk.
 - **3MF → STL**: export every 3MF to STL, one STL per object (plate
   orientation applied), into the project folder. After the STLs are re-read
   and verified (triangle count + volume match), the 3MF goes to trash — also
-  3MFs with print data (John's explicit choice; the 10-day trash is the
+  3MFs with print data (a deliberate choice; the 10-day trash is the
   safety net).
 - **Trash**: MeshVault's own trash (~/.local/share/meshvault/trash, with an
   index of original paths), restorable from the Trash view, purged after 10
@@ -32,7 +32,7 @@ user never needs to think about where a file lives on disk.
   the copy inside the managed root; every batch (cleanup, import, convert) is
   journaled and undoable; moves are rename() within a filesystem, copy+verify
   +remove across filesystems.
-- **AI tags**: NVIDIA nemotron-VL using John's existing NVIDIA key. Input:
+- **AI tags**: NVIDIA nemotron-VL using the user's own NVIDIA API key. Input:
   thumbnail render + filename + path + 3MF metadata. Output: tags, category,
   suggested clean name. Shown for review before applying.
 - **Online tab**: embedded WebEngine tabs (MakerWorld, Creality Cloud,

@@ -1,5 +1,5 @@
 pkgname=meshvault
-pkgver=0.1.0
+pkgver=0.2.0
 pkgrel=1
 pkgdesc='Local library and viewer for 3D print files (STL, 3MF, OBJ)'
 arch=('x86_64' 'aarch64')

@@ -4,8 +4,10 @@
 
 A native Omarchy desktop app for browsing, viewing, organizing, and sending
 your 3D print files (STL, 3MF, OBJ). One binary, Qt 6 Quick + Quick 3D,
-installed as an Arch package. No web server, no external accounts — everything
-stays local.
+installed as an Arch package. No web server and no account: your files and
+index stay on your machine. The one exception is the optional AI tagging,
+which sends thumbnails to NVIDIA only when you ask it to (see
+[AI names and tags](#ai-names-and-tags)).
 
 ## What it does
 
@@ -18,8 +20,10 @@ window that follows Omarchy's accent color and rounding.
   `cat:mechanical`, `size<50`, `tri>100k`, `is:fav`, `is:dup`, `is:broken`,
   `is:ai`, `-is:ai`, `-word`) with an **Advanced ▾** popup that writes directly
   to the search bar.
-- **Smart-view sidebar**: Inbox, All, Favorites, Recent, Cleanup, AI tags,
-  Trash, Online, and top tags with count badges.
+- **Smart-view sidebar**: All, Favorites, Recent, Cleanup, AI tags, Trash,
+  and top tags with count badges. Inbox and Online are placeholders for the
+  next release (browsing MakerWorld, Printables and others in the app, and
+  pulling new downloads in).
 - **AI names & tags** (sidebar **AI tags**): sends a 512 px thumbnail and model
   metadata to NVIDIA's vision model (`nvidia/nemotron-3.5-super-vl-120b-a12b`)
   to suggest a clean name, category, project folder, and 3–8 tags. Review,
@@ -32,7 +36,11 @@ window that follows Omarchy's accent color and rounding.
   pinned **Orca** and **Layerling** buttons, **Open with ▾** menu, **Share ▾**
   menu (Copy path, Copy for AI agent, Show in folder), and a collapsible
   details drawer.
-- **Headless CLI**: `meshvault info/scan/list --json` for agents and scripts.
+- **Headless CLI**: every library, cleanup, trash and AI action has a command
+  with `--json` output, for agents and scripts (see [CLI usage](#cli-usage)).
+- **Follows Omarchy**: the theme accent and window rounding update live, and
+  the interface follows Omarchy's language setting (English and Brazilian
+  Portuguese so far).
 
 ## Cleaning up
 
@@ -63,6 +71,28 @@ moved, renamed, or trashed.
   3MF export, or cleanup batch, or restore items at any time from the **Trash**
   view.
 
+## AI names and tags
+
+AI tagging is optional and off until you add an NVIDIA API key (free at
+[build.nvidia.com](https://build.nvidia.com)). Add it one of three ways:
+
+- open **AI tags** in the sidebar and paste it into the setup card,
+- run `meshvault ai key` and paste it on standard input, or
+- set `NVIDIA_API_KEY` in the environment.
+
+The key is saved to `~/.config/meshvault/nvidia-key`, readable only by you,
+and is only ever sent to NVIDIA's API in the request header. For each file,
+MeshVault sends a 512 px thumbnail, the file name, its folder and the names
+of files beside it. Answers are cached in
+`~/.local/share/meshvault/ai-cache.json`, so a file is only sent again after
+it changes.
+
+Click **Tag untagged** (or right-click a file → **Tag with AI**), review the
+suggestions, edit or untick rows, then **Apply**. Applying renames files,
+sets their tags and category, and moves files out of `Unsorted` into category
+folders, all as one batch that `Ctrl+Z` undoes. Files outside the managed
+library, and plate copies, get tags only and keep their names.
+
 ## Install
 
 Build and install as an Arch package (places the binary, `.desktop`, and icon
@@ -85,6 +115,26 @@ Pass a mesh file to open it directly:
 ```
 ./build/meshvault some-model.stl
 ```
+
+It needs Qt 6 (base, declarative, Quick 3D, Wayland) and
+`xdg-desktop-portal`; `bin/install` pulls them in through the package.
+Run the tests with `./bin/test`.
+
+## Where things live
+
+| Path | What |
+|------|------|
+| `~/Work/3d-prints` | Managed library: the only place cleanup moves, renames or trashes files |
+| `~/Downloads` | Import folder: loose models here are moved into the library |
+| `~/.local/share/meshvault/config.json` | Scanned folders, managed root, import folders, tags, favorites |
+| `~/.local/share/meshvault/trash/` | MeshVault's own trash, purged after 10 days |
+| `~/.local/share/meshvault/journal.json` | Undo history for file changes |
+| `~/.cache/meshvault/thumbs/` | Thumbnail cache |
+| `~/.config/meshvault/nvidia-key` | NVIDIA API key for AI tagging |
+
+On first run MeshVault scans `~/Downloads`, `~/Documents`, `~/Projects` and
+`~/Work` if they exist. Change the managed root and import folders with
+`managedRoot` and `importDirs` in `config.json`.
 
 ## Shortcuts
 
@@ -117,19 +167,38 @@ Letter shortcuts are disabled while typing in search, filter, or rename fields.
 
 ## CLI usage
 
-Run without a display (`QT_QPA_PLATFORM=offscreen`) so agents and scripts can
-drive it:
+Every command runs without a display, so agents and scripts can drive
+MeshVault. Add `--json` for machine-readable output; commands exit 0 on
+success and 1 on error, with the error on stderr.
 
 ```
-meshvault info some-model.stl [--json]
-meshvault scan [dir...] [--json]
-meshvault list [query] [--json]
-meshvault skill install
+meshvault [open] [file]                      Open the GUI
+meshvault info <file>                        Mesh stats and health
+meshvault scan [dir...]                      Scan folders and update the index
+meshvault list [query]                       List indexed meshes matching a query
+meshvault thumb <file> [-o out.png] [--size N]
+meshvault thumb --all [--size N]             Cache thumbnails for the whole index
+meshvault apps <file>                        Apps that can open the file
+meshvault export <file.3mf> [-o dir] [--trash-source]
+                                             Export verified STLs from a 3MF
+meshvault trash <file>...                    Move files to MeshVault's trash
+meshvault trash list                         List the trash
+meshvault restore <id>...                    Restore trash items
+meshvault purge [--days N] [--dry-run]       Purge expired trash
+meshvault plan                               Preview the cleanup plan
+meshvault undo                               Undo the last file change
+meshvault ai key [--remove]                  Save the NVIDIA key from stdin, or remove it
+meshvault ai status                          Key, model and untagged count
+meshvault tag <file>...                      Preview AI suggestions
+meshvault tag --untagged [--limit N] [--apply]
+                                             Tag untagged library files
+meshvault skill install                      Install the bundled agent skill
+meshvault --version
 ```
 
-- `info` prints mesh statistics (triangles, volume, manifold, dimensions).
-- `scan` indexes configured directories (default: `~/Downloads`, `~/Documents`,
-  `~/Projects`, `~/Work`).
-- `list` prints the indexed library, optionally filtered by a query.
-- `skill install` writes the bundled agent skill to
-  `~/.claude/skills/meshvault/SKILL.md`.
+`skill install` writes the bundled agent skill to
+`~/.claude/skills/meshvault/SKILL.md`.
+
+## License
+
+MIT, see [LICENSE](LICENSE).

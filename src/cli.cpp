@@ -759,7 +759,7 @@ int runCli(int argc, char *argv[]) {
     qputenv("QT_QPA_PLATFORM", QByteArrayLiteral("offscreen"));
     QCoreApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("meshvault"));
-    app.setApplicationVersion(QStringLiteral("0.1.0"));
+    app.setApplicationVersion(QStringLiteral("0.2.0"));
 
     QTextStream out(stdout);
     QTextStream err(stderr);
