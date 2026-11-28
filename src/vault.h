@@ -18,6 +18,8 @@
 #include <QObject>
 #include <QVariantList>
 
+#include <atomic>
+#include <functional>
 #include <memory>
 
 #include "journal.h"
@@ -83,6 +85,11 @@ public:
     Q_INVOKABLE void restore(const QStringList &trashIds);            // one batch
     Q_INVOKABLE void exportStl(const QString &threeMfPath, bool trashSource); // STLs beside it
     Q_INVOKABLE void undo();                                         // last batch
+    // CLI variants use the same worker and journal as the GUI actions.
+    void exportStlTo(const QString &threeMfPath, const QString &directory, bool trashSource);
+    void purgeOlderThan(int days);
+    QVariantList purgeCandidates(int days) const;
+    QVariantList operationItems() const { return m_operationItems; }
     Q_INVOKABLE void purgeNow();                                     // > 10 days only
 
     // Cleanup: build the plan from the library (async, planChanged), let
@@ -115,6 +122,8 @@ signals:
     void finished(bool ok, const QString &message);
 
 private:
+    struct Work;
+    void startWork(int total, std::function<void(Work &)> action);
     Library *m_library;
     QString m_dataDir, m_root, m_status;
     QStringList m_importDirs;
@@ -122,6 +131,10 @@ private:
     std::unique_ptr<Trash> m_trash;
     std::unique_ptr<Journal> m_journal;
     QVector<PlanItem> m_plan;
+    bool m_running = false;
+    bool m_planning = false;
+    std::atomic_bool m_canceled{false};
+    QVariantList m_operationItems;
     QFutureWatcher<void> m_work;
     QFutureWatcher<QVector<PlanItem>> m_planWork;
 };

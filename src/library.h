@@ -123,6 +123,9 @@ signals:
     void filterChanged();
 
 private:
+    friend class Vault;
+    bool m_fileWorkActive = false;
+    bool m_scanActive = false;
     void load();
     void save() const;            // atomic: write beside, then rename
     void refilter();

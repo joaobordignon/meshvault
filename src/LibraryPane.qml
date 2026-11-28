@@ -1,8 +1,8 @@
 // LibraryPane.qml — thumbnail grid strip (middle column of the Explorer UI).
 // Displays cards with async CPU thumbnails ("image://thumbs/" + encodeURIComponent(path)),
 // 2-line elided filename (11 px), format badge, hover favorite star, and health indicator dot.
-// Default cardSize = 124 px (~110 px square thumb + ~34 px name below), yielding 2 columns
-// at the default ~270 px strip width and 3+ columns when widened.
+// Right-clicking a card opens a context menu with Rename, Export to STL (for 3MF),
+// Favorite, Show in folder, and Trash (gated by vault.canModify(path) and !vault.busy).
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
@@ -14,6 +14,9 @@ Rectangle {
 
     signal fileSelected(string path)
     signal clearFiltersRequested()
+    signal renameRequested(string path)
+    signal trashRequested(string path)
+    signal exportStlRequested(string path, bool trashSource)
 
     property string currentPath: ""
     property string activeSection: "all" // "inbox", "all", "favorites", "recent", "cleanup", "trash", "online"
@@ -23,8 +26,11 @@ Rectangle {
     readonly property int maxCardSize: 220
 
     readonly property bool isPlaceholderSection: activeSection === "inbox" ||
-                                                 activeSection === "trash" ||
                                                  activeSection === "online"
+
+    property string contextMenuPath: ""
+    readonly property bool contextModifiable: contextMenuPath !== "" && vault.canModify(contextMenuPath)
+    readonly property bool contextIs3mf: contextMenuPath.toLowerCase().endsWith(".3mf")
 
     function zoomInCards() {
         root.cardSize = Math.min(root.maxCardSize, root.cardSize + 16)
@@ -84,6 +90,20 @@ Rectangle {
         }
     }
 
+    // Returns the path of the next (or previous) card to select when trashing `trashedPath`.
+    function nextPathAfter(trashedPath) {
+        if (grid.count <= 1)
+            return ""
+        var idx = library.indexOf(trashedPath)
+        if (idx < 0)
+            idx = grid.currentIndex
+        if (idx < 0)
+            return ""
+        const nextIdx = (idx + 1 < grid.count) ? (idx + 1) : (idx - 1)
+        const entry = library.get(nextIdx)
+        return (entry && entry.path) ? entry.path : ""
+    }
+
     function syncCurrentPath() {
         if (!root.currentPath)
             return
@@ -104,12 +124,20 @@ Rectangle {
         function onModelReset() {
             if (root.currentPath !== "") {
                 const idx = library.indexOf(root.currentPath)
-                grid.currentIndex = idx
                 if (idx >= 0) {
+                    grid.currentIndex = idx
                     Qt.callLater(function() {
                         if (grid.currentIndex >= 0 && grid.currentIndex < grid.count)
                             grid.positionViewAtIndex(grid.currentIndex, GridView.Contain)
                     })
+                } else if (grid.count > 0) {
+                    const clamped = Math.max(0, Math.min(grid.count - 1, grid.currentIndex >= 0 ? grid.currentIndex : 0))
+                    grid.currentIndex = clamped
+                    const entry = library.get(clamped)
+                    if (entry && entry.path)
+                        root.fileSelected(entry.path)
+                } else {
+                    grid.currentIndex = -1
                 }
             } else if (grid.count > 0 && grid.currentIndex < 0) {
                 grid.currentIndex = 0
@@ -121,81 +149,9 @@ Rectangle {
         anchors.fill: parent
         spacing: 0
 
-        // --- Needs attention header when Cleanup view is active ---
-        Rectangle {
-            Layout.fillWidth: true
-            height: 32
-            color: "#141417"
-            visible: root.activeSection === "cleanup"
-
-            RowLayout {
-                anchors.fill: parent
-                anchors.leftMargin: 10
-                anchors.rightMargin: 8
-                spacing: 6
-
-                Text {
-                    text: "⚠ " + qsTr("Needs attention")
-                    font.pixelSize: 12
-                    font.bold: true
-                    color: "#dcdce2"
-                    Layout.fillWidth: true
-                    elide: Text.ElideRight
-                }
-
-                ToolButton {
-                    flat: true
-                    implicitHeight: 22
-                    text: qsTr("Issues") + " (" + (root.badgeRevision, library.viewCount(":unhealthy")) + ")"
-                    onClicked: library.view = ":unhealthy"
-                    contentItem: Text {
-                        leftPadding: 6; rightPadding: 6
-                        text: parent.text
-                        font.pixelSize: 11
-                        color: library.view === ":unhealthy" ? theme.accent : "#8a8a94"
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
-                    }
-                    background: Rectangle {
-                        radius: Math.min(3, theme.radius)
-                        color: library.view === ":unhealthy" ? "#202028" : "#18181e"
-                        border.color: library.view === ":unhealthy" ? theme.accent : "#26262c"
-                        border.width: 1
-                    }
-                }
-
-                ToolButton {
-                    flat: true
-                    implicitHeight: 22
-                    text: qsTr("Duplicates") + " (" + (root.badgeRevision, library.viewCount(":duplicates")) + ")"
-                    onClicked: library.view = ":duplicates"
-                    contentItem: Text {
-                        leftPadding: 6; rightPadding: 6
-                        text: parent.text
-                        font.pixelSize: 11
-                        color: library.view === ":duplicates" ? theme.accent : "#8a8a94"
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
-                    }
-                    background: Rectangle {
-                        radius: Math.min(3, theme.radius)
-                        color: library.view === ":duplicates" ? "#202028" : "#18181e"
-                        border.color: library.view === ":duplicates" ? theme.accent : "#26262c"
-                        border.width: 1
-                    }
-                }
-            }
-
-            Rectangle {
-                anchors.bottom: parent.bottom
-                width: parent.width
-                height: 1
-                color: "#26262c"
-            }
-        }
-
         // --- Main content area: Grid or Empty/Placeholder State ---
         Item {
+            id: gridContainer
             Layout.fillWidth: true
             Layout.fillHeight: true
 
@@ -381,16 +337,165 @@ Rectangle {
                             anchors.fill: parent
                             z: -1
                             acceptedButtons: Qt.LeftButton | Qt.RightButton
-                            onClicked: {
+                            onClicked: function(mouse) {
                                 grid.currentIndex = index
                                 root.fileSelected(model.path)
+                                if (mouse.button === Qt.RightButton) {
+                                    root.contextMenuPath = model.path
+                                    const pt = cardBox.mapToItem(gridContainer, mouse.x, mouse.y)
+                                    cardContextMenu.x = Math.max(4, Math.min(gridContainer.width - cardContextMenu.width - 4, pt.x))
+                                    cardContextMenu.y = Math.max(4, Math.min(gridContainer.height - cardContextMenu.implicitHeight - 4, pt.y))
+                                    cardContextMenu.open()
+                                }
                             }
                         }
                     }
                 }
             }
 
-            // --- Placeholder section state (Inbox / Trash / Online) ---
+            // --- Right-click Context Menu on Grid Cards ---
+            Popup {
+                id: cardContextMenu
+                width: 236
+                padding: 4
+                closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+
+                background: Rectangle {
+                    color: "#1b1b20"
+                    border.color: "#2c2c34"
+                    border.width: 1
+                    radius: Math.min(6, theme.radius)
+
+                    Rectangle {
+                        z: -1
+                        anchors.fill: parent
+                        anchors.topMargin: 2
+                        anchors.bottomMargin: -3
+                        anchors.leftMargin: -1
+                        anchors.rightMargin: -1
+                        radius: parent.radius + 1
+                        color: "#66000000"
+                    }
+                }
+
+                contentItem: ColumnLayout {
+                    spacing: 2
+
+                    component ContextRow: Rectangle {
+                        id: ctxRow
+                        property string labelText: ""
+                        property string shortcutText: ""
+                        property bool rowEnabled: true
+                        property string disabledTip: ""
+                        signal triggered()
+
+                        Layout.fillWidth: true
+                        height: visible ? 30 : 0
+                        radius: Math.min(4, theme.radius)
+                        color: (ctxRow.rowEnabled && ctxMouse.containsMouse) ? "#282832" : "transparent"
+
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 10
+                            anchors.rightMargin: 10
+                            spacing: 8
+
+                            Text {
+                                Layout.fillWidth: true
+                                text: ctxRow.labelText
+                                font.pixelSize: 12
+                                color: !ctxRow.rowEnabled ? "#55555c" : (ctxMouse.containsMouse ? "#ffffff" : "#dcdce2")
+                                elide: Text.ElideRight
+                                verticalAlignment: Text.AlignVCenter
+                            }
+
+                            Text {
+                                visible: ctxRow.shortcutText !== ""
+                                text: ctxRow.shortcutText
+                                font.family: "JetBrainsMono Nerd Font"
+                                font.pixelSize: 10
+                                color: "#8a8a94"
+                                verticalAlignment: Text.AlignVCenter
+                            }
+                        }
+
+                        MouseArea {
+                            id: ctxMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            onClicked: {
+                                if (ctxRow.rowEnabled) {
+                                    cardContextMenu.close()
+                                    ctxRow.triggered()
+                                }
+                            }
+                            ToolTip.visible: containsMouse && !ctxRow.rowEnabled && ctxRow.disabledTip !== ""
+                            ToolTip.text: ctxRow.disabledTip
+                        }
+                    }
+
+                    ContextRow {
+                        labelText: qsTr("Rename")
+                        shortcutText: "F2"
+                        rowEnabled: !vault.busy && root.contextModifiable
+                        disabledTip: !root.contextModifiable
+                            ? qsTr("Outside your library folder — MeshVault only indexes it")
+                            : ""
+                        onTriggered: root.renameRequested(root.contextMenuPath)
+                    }
+
+                    ContextRow {
+                        visible: root.contextIs3mf
+                        labelText: qsTr("Export STL beside it")
+                        rowEnabled: !vault.busy && root.contextModifiable
+                        disabledTip: !root.contextModifiable
+                            ? qsTr("Outside your library folder — MeshVault only indexes it")
+                            : ""
+                        onTriggered: root.exportStlRequested(root.contextMenuPath, false)
+                    }
+
+                    ContextRow {
+                        visible: root.contextIs3mf
+                        labelText: qsTr("Export STL and trash the 3MF")
+                        rowEnabled: !vault.busy && root.contextModifiable
+                        disabledTip: !root.contextModifiable
+                            ? qsTr("Outside your library folder — MeshVault only indexes it")
+                            : ""
+                        onTriggered: root.exportStlRequested(root.contextMenuPath, true)
+                    }
+
+                    ContextRow {
+                        labelText: qsTr("Toggle favorite")
+                        shortcutText: "F"
+                        rowEnabled: true
+                        onTriggered: library.toggleFavorite(root.contextMenuPath)
+                    }
+
+                    ContextRow {
+                        labelText: qsTr("Show in folder")
+                        rowEnabled: true
+                        onTriggered: launcher.send("folder", root.contextMenuPath)
+                    }
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        height: 1
+                        color: "#26262c"
+                    }
+
+                    ContextRow {
+                        labelText: qsTr("Move to trash")
+                        shortcutText: "Del"
+                        rowEnabled: !vault.busy && root.contextModifiable
+                        disabledTip: !root.contextModifiable
+                            ? qsTr("Outside your library folder — MeshVault only indexes it")
+                            : ""
+                        onTriggered: root.trashRequested(root.contextMenuPath)
+                    }
+                }
+            }
+
+            // --- Placeholder section state (Inbox / Online) ---
             ColumnLayout {
                 anchors.centerIn: parent
                 width: Math.min(parent.width - 32, 260)
@@ -399,8 +504,7 @@ Rectangle {
 
                 Text {
                     Layout.alignment: Qt.AlignHCenter
-                    text: root.activeSection === "inbox" ? "↓"
-                        : root.activeSection === "trash" ? "🗑" : "🌐"
+                    text: root.activeSection === "inbox" ? "↓" : "🌐"
                     font.family: "JetBrainsMono Nerd Font"
                     font.pixelSize: 24
                     color: "#8a8a94"
@@ -409,8 +513,7 @@ Rectangle {
                 Label {
                     Layout.fillWidth: true
                     horizontalAlignment: Text.AlignHCenter
-                    text: root.activeSection === "inbox" ? qsTr("Inbox")
-                        : root.activeSection === "trash" ? qsTr("Trash") : qsTr("Online")
+                    text: root.activeSection === "inbox" ? qsTr("Inbox") : qsTr("Online")
                     font.pixelSize: 14
                     font.bold: true
                     color: "#dcdce2"
@@ -574,7 +677,7 @@ Rectangle {
                 ToolButton {
                     flat: true
                     implicitHeight: 24
-                    enabled: !library.scanning
+                    enabled: !library.scanning && !vault.busy
                     text: qsTr("Scan")
                     onClicked: library.scan()
                     contentItem: Text {

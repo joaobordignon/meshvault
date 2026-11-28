@@ -35,6 +35,7 @@ public:
     // as they succeed, so a crash mid-batch leaves an accurate record.
     QString begin(const QString &label);
     void record(const QString &batchId, const JournalOp &op);
+    bool record(const QString &batchId, const JournalOp &op, QString *error);
     void commit(const QString &batchId);   // drops it if it has no ops
 
     // Reverses a batch in reverse op order: Move → move back, Trash →
@@ -51,7 +52,7 @@ public:
 
 private:
     void load();
-    void save() const;
+    bool save(QString *error = nullptr) const;
     QString m_dataDir;
     QVector<JournalBatch> m_batches;     // capped at 200, oldest dropped
 };

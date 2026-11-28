@@ -46,3 +46,26 @@ meshvault list [query] [--json]
 meshvault open [file]
 ```
 Launches the native MeshVault window (optionally focused on `file`).
+
+### Plan and perform file operations
+
+```sh
+meshvault plan [--json]
+meshvault export <file.3mf> [-o dir] [--trash-source] [--json]
+meshvault trash <file>... [--json]
+meshvault trash list [--json]
+meshvault restore <id>... [--json]
+meshvault purge [--days N] [--dry-run] [--json]
+meshvault undo [--json]
+```
+
+`plan` previews cleanup from the current index. Use the desktop Cleanup view
+to approve and apply selected changes. Export writes one verified binary STL
+per 3MF build item, preserving plate orientation. `--trash-source` moves the
+source to MeshVault's trash after verification. The managed root and configured
+import directories define where file operations are permitted.
+
+Use `trash list --json` to obtain the IDs for `restore`. Trash stays in
+MeshVault's own store. `purge --dry-run` lists the items eligible for permanent
+removal. The default retention is 10 days. `undo` reverses the last recorded
+file-operation batch.

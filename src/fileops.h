@@ -9,15 +9,24 @@
 #include <QString>
 #include <QStringList>
 
+class QFile;
+
 namespace FileOps {
 
 // True when `path` (after resolving "..", not symlinks) is inside one of
 // `roots`.
 bool isInside(const QString &path, const QStringList &roots);
 
+// Decodes URL-style download names before callers sanitize them for the filesystem.
+QString decodeDownloadName(QString name);
+
 // "<dir>/<name>" if free, else "<dir>/<base> (2).<ext>", "(3)", … Never
 // returns an existing path.
 QString uniquePath(const QString &dir, const QString &fileName);
+QString uniquePath(const QString &dir, const QString &fileName, bool plainNumber);
+
+// Opens a fresh file with 0644 masked by the process umask.
+bool openNewFile(QFile &file);
 
 // Moves src → dst (dst must not exist; parent dirs are created). Same
 // filesystem: rename(). Otherwise copy to "dst.part", fsync, compare size

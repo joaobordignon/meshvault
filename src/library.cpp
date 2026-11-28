@@ -406,7 +406,7 @@ QHash<int, QByteArray> Library::roleNames() const {
 }
 
 bool Library::scanning() const {
-    return m_scan.isRunning();
+    return m_scanActive;
 }
 
 QStringList Library::categories() const {
@@ -440,9 +440,10 @@ void Library::setView(const QString &view) {
 }
 
 void Library::scan() {
-    if (m_scan.isRunning())
+    if (m_fileWorkActive || m_scanActive)
         return;
 
+    m_scanActive = true;
     cancelThumbnailWarmup();
     m_scanError.clear();
     m_scanned = 0;
@@ -507,6 +508,7 @@ void Library::scan() {
             refilter();
         }
 
+        m_scanActive = false;
         emit scanningChanged();
     });
 
@@ -683,7 +685,13 @@ void Library::markDuplicates(QVector<LibraryEntry> &entries) {
 
         QString key;
         if (e.triangles >= 0) {
-            key = QStringLiteral("tri:%1:%2").arg(e.size).arg(e.triangles);
+            // A binary STL's size follows from its triangle count alone, so
+            // size + triangles matches unrelated parts (6302 vs 6303
+            // bearings). The bounding box and volume tell them apart.
+            key = QStringLiteral("tri:%1:%2:%3:%4:%5:%6")
+                      .arg(e.size).arg(e.triangles)
+                      .arg(qRound(e.dims.x() * 100)).arg(qRound(e.dims.y() * 100))
+                      .arg(qRound(e.dims.z() * 100)).arg(qRound64(e.volumeMm3));
         } else {
             const QString stem = QFileInfo(e.name).completeBaseName().toLower();
             key = QStringLiteral("stem:%1:%2").arg(e.size).arg(stem);
@@ -859,6 +867,9 @@ void Library::save() const {
     }
 
     QJsonObject configObj;
+    QFile existingConfig(m_dataDir + "/config.json");
+    if (existingConfig.open(QIODevice::ReadOnly))
+        configObj = QJsonDocument::fromJson(existingConfig.readAll()).object();
     configObj.insert("directories", QJsonArray::fromStringList(m_directories));
     configObj.insert("recent", QJsonArray::fromStringList(m_recent));
     configObj.insert("favorites", favArray);
@@ -1017,7 +1028,102 @@ QString Library::agentSummary(const QString &path) const {
     return lines.join('\n');
 }
 
-// Stubs — codex implements (phase 2).
-void Library::followMoves(const QStringList &) {}
-void Library::removePaths(const QStringList &) {}
-void Library::addPaths(const QStringList &) {}
+
+
+void Library::followMoves(const QStringList &oldNewPairs) {
+    bool changed = false;
+    for (qsizetype i = 0; i + 1 < oldNewPairs.size(); i += 2) {
+        const auto from = normalizePath(oldNewPairs.at(i));
+        const auto to = normalizePath(oldNewPairs.at(i + 1));
+        if (from.isEmpty() || to.isEmpty() || from == to)
+            continue;
+        for (auto &path : m_recent) {
+            if (path == from) {
+                path = to;
+                changed = true;
+            }
+        }
+        const auto row = std::find_if(m_entries.begin(), m_entries.end(), [&](const auto &entry) {
+            return entry.path == from;
+        });
+        if (row == m_entries.end())
+            continue;
+        auto moved = *row;
+        m_entries.erase(row);
+        m_entries.removeIf([&](const auto &entry) { return entry.path == to; });
+        const QFileInfo file(to);
+        moved.path = to;
+        moved.name = file.fileName();
+        moved.ext = file.suffix().toLower();
+        if (file.isFile()) {
+            moved.size = file.size();
+            moved.modified = file.lastModified();
+        }
+        const auto category = categorizePath(to, m_directories, &moved.tags);
+        if (!moved.categoryManual)
+            moved.category = category;
+        m_entries.append(std::move(moved));
+        changed = true;
+    }
+    if (changed) {
+        m_recent.removeDuplicates();
+        markDuplicates(m_entries);
+        save();
+        refilter();
+    }
+}
+
+void Library::removePaths(const QStringList &paths) {
+    QSet<QString> removed;
+    for (const auto &path : paths)
+        removed.insert(normalizePath(path));
+    const auto matches = [&](const auto &path) { return removed.contains(path); };
+    const auto removedRows = m_entries.removeIf([&](const auto &entry) { return matches(entry.path); });
+    const auto removedRecent = m_recent.removeIf(matches);
+    if (removedRows || removedRecent) {
+        markDuplicates(m_entries);
+        save();
+        refilter();
+    }
+}
+
+void Library::addPaths(const QStringList &paths) {
+    QSet<QString> indexed;
+    for (const auto &entry : std::as_const(m_entries))
+        indexed.insert(entry.path);
+    bool changed = false;
+    for (const auto &path : paths) {
+        const QFileInfo file(normalizePath(path));
+        const auto absolute = file.absoluteFilePath();
+        if (!file.isFile() || !MeshLoader::isSupported(absolute) || indexed.contains(absolute))
+            continue;
+        LibraryEntry entry;
+        entry.path = absolute;
+        entry.name = file.fileName();
+        entry.ext = file.suffix().toLower();
+        entry.size = file.size();
+        entry.modified = file.lastModified();
+        entry.category = categorizePath(absolute, m_directories, &entry.tags);
+        if (entry.size <= kMaxInspectSizeBytes) {
+            const auto stats = MeshLoader::stats(absolute);
+            if (stats.ok()) {
+                entry.triangles = stats.triangles;
+                entry.dims = stats.size();
+                entry.volumeMm3 = stats.volumeMm3;
+                entry.manifold = stats.manifold ? 1 : 0;
+            } else {
+                entry.health.append(stats.error);
+            }
+        }
+        entry.health += healthFlags(entry);
+        entry.health.removeDuplicates();
+        indexed.insert(absolute);
+        m_entries.append(std::move(entry));
+        changed = true;
+    }
+    if (changed) {
+        markDuplicates(m_entries);
+        save();
+        refilter();
+    }
+}

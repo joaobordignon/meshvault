@@ -1,7 +1,10 @@
 // InfoPanel.qml — bottom info bar and collapsible details drawer under the 3D viewport.
 // Shows dimensions, triangle count, volume, clickable #tags with overflow "+N" badge
 // (shown only after at least one visible tag), clipped middle container so tags/health
-// never overlap the right-hand action group (Rename, Favorite ★, Trash, Details toggle).
+// never overlap the right-hand action group:
+//   [Export to STL ▾] (for 3MF) · [✎ Rename] (F2) · [★] (F) · [🗑] (Delete) · [▸ Details] (I)
+// Rename, Trash, and Export to STL are disabled when !vault.canModify(source) or vault.busy,
+// with a tooltip explaining why when outside the managed library folder.
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
@@ -16,6 +19,9 @@ Rectangle {
 
     signal tagClicked(string tag)
     signal toastRequested(string message)
+    signal renameRequested(string path)
+    signal trashRequested(string path)
+    signal exportStlRequested(string path, bool trashSource)
 
     color: "#141417"
     implicitHeight: mainColumn.implicitHeight
@@ -42,6 +48,11 @@ Rectangle {
     }
     readonly property bool hasEntry: entry !== null && entry.path !== undefined && entry.path !== ""
     readonly property bool ready: mesh && mesh.status === MeshGeometry.Ready
+    readonly property bool is3mf: root.source.toLowerCase().endsWith(".3mf")
+    readonly property bool canModifyFile: {
+        root.revision
+        return root.source !== "" && vault.canModify(root.source)
+    }
 
     readonly property var allTags: hasEntry && entry.tags ? entry.tags : []
     readonly property var allHealth: hasEntry && entry.health ? entry.health : []
@@ -250,33 +261,157 @@ Rectangle {
                 }
             }
 
-            // Fixed-width right-side action group: Rename · ★ · 🗑 · Details
+            // Fixed-width right-side action group: [Export to STL ▾] · [✎ Rename] · [★] · [🗑] · [▸ Details]
             RowLayout {
                 Layout.fillWidth: false
                 Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
                 spacing: 2
 
-                ToolButton {
-                    flat: true
-                    enabled: false
+                // Export to STL dropdown (only visible for .3mf files)
+                Item {
+                    visible: root.is3mf
+                    implicitWidth: exportBtnText.implicitWidth + 12
                     implicitHeight: 24
-                    text: qsTr("Rename")
-                    ToolTip.visible: hovered
-                    ToolTip.text: qsTr("Coming in the next update")
-                    contentItem: Text {
-                        leftPadding: 4; rightPadding: 4
-                        text: "✎ " + parent.text
-                        font.family: "JetBrainsMono Nerd Font"
-                        font.pixelSize: 11
-                        color: "#55555c"
-                        verticalAlignment: Text.AlignVCenter
-                    }
-                    background: Rectangle {
+
+                    Rectangle {
+                        anchors.fill: parent
                         radius: Math.min(3, theme.radius)
-                        color: "transparent"
+                        color: (root.canModifyFile && !vault.busy && exportHover.hovered) || exportStlPopup.opened ? "#22222a" : "transparent"
+                    }
+
+                    Text {
+                        id: exportBtnText
+                        anchors.centerIn: parent
+                        text: qsTr("Export to STL") + " ▾"
+                        font.pixelSize: 11
+                        color: (root.canModifyFile && !vault.busy)
+                            ? (exportHover.hovered || exportStlPopup.opened ? "#ffffff" : "#dcdce2")
+                            : "#55555c"
+                    }
+
+                    HoverHandler { id: exportHover }
+
+                    MouseArea {
+                        anchors.fill: parent
+                        onClicked: {
+                            if (root.canModifyFile && !vault.busy) {
+                                if (exportStlPopup.opened)
+                                    exportStlPopup.close()
+                                else
+                                    exportStlPopup.open()
+                            }
+                        }
+                    }
+
+                    ToolTip.visible: exportHover.hovered
+                    ToolTip.text: !root.canModifyFile
+                        ? qsTr("Outside your library folder — MeshVault only indexes it")
+                        : qsTr("Export to STL")
+
+                    Popup {
+                        id: exportStlPopup
+                        x: Math.min(0, parent.width - width)
+                        y: -implicitHeight - 4
+                        width: 224
+                        padding: 4
+                        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+
+                        background: Rectangle {
+                            color: "#1b1b20"
+                            border.color: "#2c2c34"
+                            border.width: 1
+                            radius: Math.min(6, theme.radius)
+
+                            Rectangle {
+                                z: -1
+                                anchors.fill: parent
+                                anchors.topMargin: 2
+                                anchors.bottomMargin: -3
+                                anchors.leftMargin: -1
+                                anchors.rightMargin: -1
+                                radius: parent.radius + 1
+                                color: "#66000000"
+                            }
+                        }
+
+                        contentItem: ColumnLayout {
+                            spacing: 2
+
+                            Repeater {
+                                model: [
+                                    { label: qsTr("Export STL beside it"), trashSource: false },
+                                    { label: qsTr("Export STL and trash the 3MF"), trashSource: true }
+                                ]
+                                delegate: Rectangle {
+                                    Layout.fillWidth: true
+                                    height: 30
+                                    radius: Math.min(4, theme.radius)
+                                    color: expRowMouse.containsMouse ? "#282832" : "transparent"
+
+                                    Text {
+                                        anchors.fill: parent
+                                        anchors.leftMargin: 10
+                                        anchors.rightMargin: 10
+                                        verticalAlignment: Text.AlignVCenter
+                                        text: modelData.label
+                                        font.pixelSize: 12
+                                        color: expRowMouse.containsMouse ? "#ffffff" : "#dcdce2"
+                                        elide: Text.ElideRight
+                                    }
+
+                                    MouseArea {
+                                        id: expRowMouse
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        onClicked: {
+                                            exportStlPopup.close()
+                                            root.exportStlRequested(root.source, modelData.trashSource)
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 
+                // Rename (F2) — wrapper Item keeps HoverHandler active even when disabled
+                Item {
+                    implicitWidth: renameBtnText.implicitWidth + 10
+                    implicitHeight: 24
+
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: Math.min(3, theme.radius)
+                        color: (root.canModifyFile && !vault.busy && renameHover.hovered) ? "#22222a" : "transparent"
+                    }
+
+                    Text {
+                        id: renameBtnText
+                        anchors.centerIn: parent
+                        text: "✎ " + qsTr("Rename")
+                        font.pixelSize: 11
+                        color: (root.canModifyFile && !vault.busy)
+                            ? (renameHover.hovered ? "#ffffff" : "#dcdce2")
+                            : "#55555c"
+                    }
+
+                    HoverHandler { id: renameHover }
+
+                    MouseArea {
+                        anchors.fill: parent
+                        onClicked: {
+                            if (root.canModifyFile && !vault.busy && root.source !== "")
+                                root.renameRequested(root.source)
+                        }
+                    }
+
+                    ToolTip.visible: renameHover.hovered && root.source !== ""
+                    ToolTip.text: !root.canModifyFile
+                        ? qsTr("Outside your library folder — MeshVault only indexes it")
+                        : (qsTr("Rename") + " (F2)")
+                }
+
+                // Favorite (F)
                 ToolButton {
                     flat: true
                     enabled: root.source !== ""
@@ -298,27 +433,44 @@ Rectangle {
                     }
                 }
 
-                ToolButton {
-                    flat: true
-                    enabled: false
+                // Trash (Delete) — wrapper Item keeps HoverHandler active even when disabled
+                Item {
                     implicitWidth: 26
                     implicitHeight: 24
-                    ToolTip.visible: hovered
-                    ToolTip.text: qsTr("Coming in the next update")
-                    contentItem: Text {
+
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: Math.min(3, theme.radius)
+                        color: (root.canModifyFile && !vault.busy && trashHover.hovered) ? "#22222a" : "transparent"
+                    }
+
+                    Text {
+                        anchors.centerIn: parent
                         text: "🗑"
                         font.family: "JetBrainsMono Nerd Font"
                         font.pixelSize: 12
-                        color: "#55555c"
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
+                        color: (root.canModifyFile && !vault.busy)
+                            ? (trashHover.hovered ? "#ef4444" : "#8a8a94")
+                            : "#55555c"
                     }
-                    background: Rectangle {
-                        radius: Math.min(3, theme.radius)
-                        color: "transparent"
+
+                    HoverHandler { id: trashHover }
+
+                    MouseArea {
+                        anchors.fill: parent
+                        onClicked: {
+                            if (root.canModifyFile && !vault.busy && root.source !== "")
+                                root.trashRequested(root.source)
+                        }
                     }
+
+                    ToolTip.visible: trashHover.hovered && root.source !== ""
+                    ToolTip.text: !root.canModifyFile
+                        ? qsTr("Outside your library folder — MeshVault only indexes it")
+                        : (qsTr("Move to trash") + " (Del)")
                 }
 
+                // Details toggle (I)
                 ToolButton {
                     flat: true
                     implicitHeight: 24

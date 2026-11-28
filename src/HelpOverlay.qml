@@ -24,7 +24,7 @@ Item {
 
     Rectangle {
         anchors.centerIn: parent
-        width: Math.min(parent.width - 40, 640)
+        width: Math.min(parent.width - 40, 660)
         height: contentCol.implicitHeight + 40
         color: "#141417"
         border.color: "#26262c"
@@ -74,10 +74,12 @@ Item {
                             { key: qsTr("/ or Ctrl+F"), desc: qsTr("Focus search") },
                             { key: qsTr("Esc"), desc: qsTr("Clear search / close overlay") },
                             { key: qsTr("← ↓ ↑ → / H J K"), desc: qsTr("Move in grid") },
-                            { key: qsTr("Enter / Space"), desc: qsTr("Open selected") },
+                            { key: qsTr("Enter / Space"), desc: qsTr("Open selected / restore in Trash") },
+                            { key: qsTr("F2"), desc: qsTr("Rename file") },
+                            { key: qsTr("Delete"), desc: qsTr("Move to trash") },
+                            { key: qsTr("Ctrl+Z"), desc: qsTr("Undo last action") },
+                            { key: qsTr("Ctrl+A"), desc: qsTr("Select all in Trash") },
                             { key: qsTr("Ctrl+= / Ctrl+-"), desc: qsTr("Adjust card size") },
-                            { key: qsTr("F"), desc: qsTr("Toggle favorite") },
-                            { key: qsTr("R"), desc: qsTr("Rescan library") },
                             { key: qsTr("Q / Ctrl+Q"), desc: qsTr("Quit") }
                         ]
                         delegate: RowLayout {
@@ -117,7 +119,9 @@ Item {
                             { key: qsTr("Z"), desc: qsTr("Reset view") },
                             { key: qsTr("W"), desc: qsTr("Toggle wireframe") },
                             { key: qsTr("G"), desc: qsTr("Toggle grid") },
-                            { key: qsTr("I"), desc: qsTr("Toggle details") }
+                            { key: qsTr("I"), desc: qsTr("Toggle details") },
+                            { key: qsTr("F"), desc: qsTr("Toggle favorite") },
+                            { key: qsTr("R"), desc: qsTr("Rescan library") }
                         ]
                         delegate: RowLayout {
                             Layout.fillWidth: true

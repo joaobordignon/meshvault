@@ -14,6 +14,7 @@ struct ExportResult {
     double sourceVolumeMm3 = 0, exportedVolumeMm3 = 0;
     bool verified = false;    // re-read from disk and totals match
     QString error;            // empty on success
+    QStringList reusedFiles;  // existing STL paths verified against the staged payloads
 };
 
 namespace Exporter {
@@ -25,6 +26,8 @@ namespace Exporter {
 // counts are equal and total volume is within 0.5% of the source. On
 // failure, removes the files it wrote in this call.
 ExportResult exportStl(const QString &threeMfPath, const QString &outDir);
+// Cleanup can reuse an STL already in outDir or published earlier in the batch.
+ExportResult exportStlReusing(const QString &threeMfPath, const QString &outDir, const QStringList &batchFiles);
 
 // Writes one binary STL from unindexed positions (9 floats/triangle).
 bool writeBinaryStl(const QString &path, const QVector<float> &positions,

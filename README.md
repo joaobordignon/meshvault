@@ -2,16 +2,17 @@
 
 ![MeshVault showing a gear from the library](docs/screenshot.png)
 
-A native Omarchy desktop app for browsing, viewing, and sending your 3D print
-files (STL, 3MF, OBJ). One binary, Qt 6 Quick + Quick 3D, installed as an
-Arch package. No web server, no external accounts — everything stays local.
+A native Omarchy desktop app for browsing, viewing, organizing, and sending
+your 3D print files (STL, 3MF, OBJ). One binary, Qt 6 Quick + Quick 3D,
+installed as an Arch package. No web server, no external accounts — everything
+stays local.
 
 ## What it does
 
 MeshVault scans folders you configure, indexes every mesh file it finds, and
-lets you browse, inspect, and send them to OrcaSlicer, Layerling, Blender,
-FreeCAD, or any compatible 3D tool from a single dark-themed Explorer window
-that follows Omarchy's accent color and rounding.
+lets you browse, inspect, clean up, and send them to OrcaSlicer, Layerling,
+Blender, FreeCAD, or any compatible 3D tool from a single dark-themed Explorer
+window that follows Omarchy's accent color and rounding.
 
 - **Search & Advanced filter**: structured query syntax (`#tag`, `ext:3mf`,
   `cat:mechanical`, `size<50`, `tri>100k`, `is:fav`, `is:dup`, `is:broken`,
@@ -19,12 +20,37 @@ that follows Omarchy's accent color and rounding.
 - **Smart-view sidebar**: Inbox, All, Favorites, Recent, Cleanup, Trash,
   Online, and top tags with count badges.
 - **Thumbnail grid**: rendered CPU thumbnails, format badges, health dots,
-  resizable split pane, and adjustable card size (`Ctrl+=` / `Ctrl+-`).
+  resizable split pane, right-click context actions, and adjustable card size
+  (`Ctrl+=` / `Ctrl+-`).
 - **3D viewer & toolbar**: orbit/pan/zoom, wireframe toggle, grid floor,
   pinned **Orca** and **Layerling** buttons, **Open with ▾** menu, **Share ▾**
   menu (Copy path, Copy for AI agent, Show in folder), and a collapsible
   details drawer.
 - **Headless CLI**: `meshvault info/scan/list --json` for agents and scripts.
+
+## Cleaning up
+
+MeshVault manages your 3D library rooted at `~/Work/3d-prints` and pulls new
+files from import folders (`~/Downloads`). Folders outside your managed library
+(such as code repositories in `~/Projects`) are **index-only** and are never
+moved, renamed, or trashed.
+
+- **Cleanup review screen** (sidebar **Cleanup**): scans your library and
+  builds an undoable batch plan grouped into:
+  1. **Convert 3MF to STL** — exports each object in a 3MF to verified STL
+     files and moves the source 3MF to MeshVault's trash.
+  2. **Duplicates** — keeps the canonical copy inside your library root and
+     moves redundant byte-identical copies to trash.
+  3. **Broken downloads** — flags truncated or placeholder stubs for trash.
+  4. **Move into library** — organizes loose files from `~/Downloads` into
+     `~/Work/3d-prints/<Category>/<Project>/`.
+  You can preview any row in 3D, untick individual rows or groups, and apply
+  selected changes in one batch.
+- **Trash & Undo**: trashed files go to MeshVault's private trash
+  (`~/.local/share/meshvault/trash`) for 10 days before automatic purge. Press
+  `Ctrl+Z` (or click **Undo** on the toast) to undo the last rename, trash,
+  3MF export, or cleanup batch, or restore items at any time from the **Trash**
+  view.
 
 ## Install
 
@@ -57,7 +83,11 @@ Pass a mesh file to open it directly:
 | `/` or `Ctrl+F` | Focus search |
 | `Esc` | Clear search / close overlay |
 | `← ↓ ↑ →` / `H J K` | Move in grid |
-| `Enter` / `Space` | Open selected in viewer |
+| `Enter` / `Space` | Open selected in viewer (or restore in Trash) |
+| `F2` | Rename selected file |
+| `Delete` | Move selected file to trash |
+| `Ctrl+Z` | Undo last file action / batch |
+| `Ctrl+A` | Select all items in Trash |
 | `O` | Send to OrcaSlicer |
 | `L` | Send to Layerling |
 | `Shift+O` | Open with menu |
@@ -72,7 +102,7 @@ Pass a mesh file to open it directly:
 | `Ctrl+=` / `Ctrl+-` | Adjust thumbnail card size |
 | `Q` / `Ctrl+Q` | Quit |
 
-Letter shortcuts are disabled while typing in search or filter fields.
+Letter shortcuts are disabled while typing in search, filter, or rename fields.
 
 ## CLI usage
 

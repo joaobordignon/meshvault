@@ -3,9 +3,11 @@
 #include "launcher.h"
 #include "meshloader.h"
 #include "thumbnailer.h"
+#include "vault.h"
 
 #include <QCoreApplication>
 #include <QDir>
+#include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -13,6 +15,8 @@
 #include <QJsonObject>
 #include <QSaveFile>
 #include <QTextStream>
+
+#include <utility>
 
 namespace {
 
@@ -49,6 +53,13 @@ void printHelp(QTextStream &out) {
         << tr("Render a thumbnail") << '\n'
         << "  meshvault thumb --all [--size N]  " << tr("Cache thumbnails for indexed meshes") << '\n'
         << "  meshvault apps <file> [--json]    " << tr("List apps that can open the mesh") << '\n'
+        << "  meshvault export <file.3mf> [-o dir] [--trash-source] [--json]  " << tr("Export verified STL files") << '\n'
+        << "  meshvault trash <file>... [--json]  " << tr("Move files to MeshVault trash") << '\n'
+        << "  meshvault trash list [--json]  " << tr("List MeshVault trash") << '\n'
+        << "  meshvault restore <id>... [--json]  " << tr("Restore trash items") << '\n'
+        << "  meshvault purge [--days N] [--dry-run] [--json]  " << tr("Purge expired trash") << '\n'
+        << "  meshvault plan [--json]  " << tr("Preview cleanup changes") << '\n'
+        << "  meshvault undo [--json]  " << tr("Undo the last file operation") << '\n'
         << "  meshvault skill install           Install the bundled agent skill\n"
         << "  meshvault --version               Print version\n"
         << "  meshvault help | --help           Show this help\n";
@@ -336,6 +347,179 @@ int handleApps(QStringList args, bool jsonOutput, QTextStream &out, QTextStream 
     return 0;
 }
 
+void printItems(const QVariantList &items, bool json, QTextStream &out) {
+    if (json) {
+        out << QJsonDocument(QJsonArray::fromVariantList(items)).toJson(QJsonDocument::Indented);
+        return;
+    }
+    for (const auto &item : items) {
+        const auto row = item.toMap();
+        if (row.contains("kind")) {
+            out << row.value("kind").toString() << '\t' << row.value("path").toString();
+            if (!row.value("target").toString().isEmpty())
+                out << " → " << row.value("target").toString();
+        } else {
+            out << row.value("id").toString() << '\t' << row.value("originalPath").toString();
+        }
+        out << '\n';
+    }
+}
+
+int handleFileWork(const QString &cmd, QStringList args, bool json, QTextStream &out, QTextStream &err) {
+    args.removeAll(QStringLiteral("--json"));
+    const auto badArgument = [&](const QString &arg) {
+        err << tr("Unexpected argument: %1").arg(arg) << '\n';
+        return 1;
+    };
+    Library library;
+    Vault vault(&library);
+    if (cmd == "plan") {
+        if (!args.isEmpty())
+            return badArgument(args.first());
+        QEventLoop loop;
+        QString failure;
+        QObject::connect(&vault, &Vault::finished, &loop, [&](bool ok, const QString &message) {
+            if (!ok)
+                failure = message;
+        });
+        QObject::connect(&vault, &Vault::planChanged, &loop, [&] {
+            if (!vault.planning())
+                loop.quit();
+        });
+        vault.buildPlan();
+        if (vault.planning())
+            loop.exec();
+        if (!failure.isEmpty()) {
+            err << failure << '\n';
+            return 1;
+        }
+        const auto items = vault.plan();
+        if (!json) {
+            printItems(items, false, out);
+            return 0;
+        }
+
+        QJsonObject summary;
+        for (const auto &item : items) {
+            const auto row = item.toMap();
+            const auto kind = row.value("kind").toString();
+            auto totals = summary.value(kind).toObject();
+            totals.insert("count", totals.value("count").toInteger() + 1);
+            totals.insert("bytes", totals.value("bytes").toInteger() + row.value("size").toLongLong());
+            summary.insert(kind, totals);
+        }
+        out << QJsonDocument(QJsonObject{{"items", QJsonArray::fromVariantList(items)}, {"summary", summary}})
+                   .toJson(QJsonDocument::Indented);
+        return 0;
+    }
+    if (cmd == "trash" && args == QStringList{QStringLiteral("list")}) {
+        printItems(vault.trashItems(), json, out);
+        return 0;
+    }
+
+    QString path, directory;
+    bool trashSource = false, dryRun = false;
+    int days = Trash::RetentionDays;
+    if (cmd == "export") {
+        for (qsizetype i = 0; i < args.size(); ++i) {
+            const auto &arg = args.at(i);
+            if (arg == "--trash-source") {
+                trashSource = true;
+            } else if (arg == "-o") {
+                if (++i == args.size() || args.at(i).startsWith('-')) {
+                    err << tr("Missing value for %1.").arg("-o") << '\n';
+                    return 1;
+                }
+                directory = args.at(i);
+            } else if (arg.startsWith('-') || !path.isEmpty()) {
+                return badArgument(arg);
+            } else {
+                path = arg;
+            }
+        }
+        if (path.isEmpty()) {
+            err << tr("A mesh file is required.") << '\n';
+            return 1;
+        }
+    } else if (cmd == "purge") {
+        for (qsizetype i = 0; i < args.size(); ++i) {
+            const auto &arg = args.at(i);
+            if (arg == "--dry-run") {
+                dryRun = true;
+            } else if (arg == "--days") {
+                bool ok = false;
+                days = ++i < args.size() ? args.at(i).toInt(&ok) : -1;
+                if (!ok || days < 0) {
+                    err << tr("Retention days must be nonnegative.") << '\n';
+                    return 1;
+                }
+            } else {
+                return badArgument(arg);
+            }
+        }
+        if (dryRun) {
+            printItems(vault.purgeCandidates(days), json, out);
+            return 0;
+        }
+    } else if (cmd == "undo" && !args.isEmpty()) {
+        return badArgument(args.first());
+    } else if (cmd == "trash" || cmd == "restore") {
+        for (const auto &arg : std::as_const(args)) {
+            if (arg.startsWith('-'))
+                return badArgument(arg);
+        }
+    }
+
+    QEventLoop loop;
+    bool done = false, success = false;
+    QString message;
+    QObject::connect(&vault, &Vault::finished, &loop, [&](bool ok, const QString &text) {
+        done = true;
+        success = ok;
+        message = text;
+        loop.quit();
+    });
+    if (cmd == "export")
+        vault.exportStlTo(path, directory, trashSource);
+    else if (cmd == "trash")
+        vault.trashFiles(args);
+    else if (cmd == "restore")
+        vault.restore(args);
+    else if (cmd == "purge")
+        vault.purgeOlderThan(days);
+    else
+        vault.undo();
+    if (!done)
+        loop.exec();
+
+    const auto items = vault.operationItems();
+    if (json) {
+        QJsonObject result{{"ok", success}, {"message", message}, {"items", QJsonArray::fromVariantList(items)}};
+        if (cmd == "export") {
+            QJsonArray files;
+            for (const auto &item : items) {
+                const auto file = item.toMap().value("path").toString();
+                if (!file.isEmpty())
+                    files.append(file);
+            }
+            result.insert("files", files);
+        }
+        out << QJsonDocument(result).toJson(QJsonDocument::Indented);
+    } else if (success) {
+        out << message << '\n';
+        if (cmd == "export" || cmd == "restore") {
+            for (const auto &item : items) {
+                const auto file = item.toMap().value("path").toString();
+                if (!file.isEmpty())
+                    out << file << '\n';
+            }
+        }
+    }
+    if (!success)
+        err << message << '\n';
+    return success ? 0 : 1;
+}
+
 int handleSkill(const QStringList &args, QTextStream &out, QTextStream &err) {
     if (args.isEmpty() || args.first() != "install") {
         err << "Usage: meshvault skill install\n";
@@ -378,7 +562,9 @@ int runCli(int argc, char *argv[]) {
         return -1;
 
     const QString cmd = QString::fromLocal8Bit(argv[1]);
-    if (cmd != "info" && cmd != "scan" && cmd != "list" && cmd != "thumb" && cmd != "apps" && cmd != "skill"
+    const bool fileWork = cmd == "export" || cmd == "trash" || cmd == "restore"
+        || cmd == "purge" || cmd == "plan" || cmd == "undo";
+    if (!fileWork && cmd != "info" && cmd != "scan" && cmd != "list" && cmd != "thumb" && cmd != "apps" && cmd != "skill"
         && cmd != "help" && cmd != "--help" && cmd != "-h" && cmd != "--version" && cmd != "-v") {
         return -1;
     }
@@ -405,6 +591,8 @@ int runCli(int argc, char *argv[]) {
     const QStringList tail = app.arguments().mid(2);
     const bool jsonOutput = tail.contains(QStringLiteral("--json"));
 
+    if (fileWork)
+        return handleFileWork(cmd, tail, jsonOutput, out, err);
     if (cmd == "info")
         return handleInfo(tail, jsonOutput, out, err);
     if (cmd == "scan")

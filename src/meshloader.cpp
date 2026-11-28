@@ -5,6 +5,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QHash>
+#include <QRegularExpression>
 #include <QSet>
 #include <QUrl>
 #include <QXmlStreamReader>
@@ -342,6 +343,7 @@ struct Reference {
 };
 
 struct Object {
+    QString name;
     QVector<QVector3D> vertices;
     QVector<Triangle> triangles;
     QVector<Reference> components;
@@ -638,12 +640,17 @@ private:
     qint64 m_directoryOffset = 0;
 };
 
+struct SlicerObject {
+    QString name;
+    QSet<int> excludedParts;
+    QVector<QPair<int, int>> excludedFaces;
+};
+
 class ThreeMfReader {
 public:
-    ThreeMfReader(QFile &file, MeshAccumulator &mesh)
-        : m_directory(file), m_zip(&file), m_mesh(mesh) {}
+    explicit ThreeMfReader(QFile &file) : m_directory(file), m_zip(&file) {}
 
-    bool read()
+    bool read(MeshAccumulator &mesh, QVector<MeshLoader::NamedMesh> *parts)
     {
         if (!m_directory.read())
             return false;
@@ -671,9 +678,52 @@ public:
         const auto root = model(rootPath);
         if (!root)
             return false;
+        QHash<int, SlicerObject> settings;
+        if (parts && m_directory.find(QStringLiteral("Metadata/model_settings.config")) && !readSettings(settings))
+            return false;
+
+        qint64 retained = 0;
         for (const auto &item : root->build) {
-            if (!append(item, Transform(), root->unit))
+            if (!parts) {
+                if (!append(item, Transform(), root->unit, mesh))
+                    return false;
+                continue;
+            }
+
+            MeshAccumulator part(true);
+            const auto *owner = model(item.path);
+            if (!owner)
                 return false;
+            const auto object = owner->objects.constFind(item.objectId);
+            if (object == owner->objects.cend())
+                return false;
+            const auto metadata = settings.constFind(item.objectId);
+            const auto *filter = metadata == settings.cend() ? nullptr : &metadata.value();
+            if (filter && object->components.isEmpty() && filter->excludedParts.contains(item.objectId))
+                continue;
+            if (!append(item, Transform(), root->unit, part, filter)) {
+                m_limitExceeded = m_limitExceeded || part.limitExceeded();
+                return false;
+            }
+            if (!part.hasTriangles()) {
+                if (filter && (!filter->excludedParts.isEmpty() || !filter->excludedFaces.isEmpty()))
+                    continue;
+                return false;
+            }
+            auto data = part.finish();
+            auto name = filter && !filter->name.trimmed().isEmpty() ? filter->name : object->name;
+            static const QRegularExpression suffix(QStringLiteral(R"(\.(?:stl|obj|step)$)"),
+                                                   QRegularExpression::CaseInsensitiveOption);
+            name = name.trimmed().remove(suffix).trimmed();
+            retained += data.positions.size() * 2 * sizeof(float) + sizeof(MeshLoader::NamedMesh)
+                + name.size() * sizeof(QChar);
+            if (retained > MaxWorkingBytes) {
+                m_limitExceeded = true;
+                return false;
+            }
+            if (name.trimmed().isEmpty())
+                name = tr("Object %1").arg(item.objectId);
+            parts->append({std::move(name), std::move(data)});
         }
         return true;
     }
@@ -681,6 +731,57 @@ public:
     bool limitExceeded() const { return m_limitExceeded; }
 
 private:
+    bool readSettings(QHash<int, SlicerObject> &settings)
+    {
+        const auto data = extract(QStringLiteral("Metadata/model_settings.config"));
+        QXmlStreamReader xml(data);
+        if (!xml.readNextStartElement() || xml.name() != u"config")
+            return false;
+        while (xml.readNextStartElement()) {
+            if (xml.name() != u"object") {
+                xml.skipCurrentElement();
+                continue;
+            }
+            bool idOk;
+            const int id = xml.attributes().value("id").toInt(&idOk);
+            if (!idOk || id <= 0 || !account(sizeof(SlicerObject)))
+                return false;
+            auto &object = settings[id];
+            while (xml.readNextStartElement()) {
+                const auto attrs = xml.attributes();
+                if (xml.name() == u"metadata" && attrs.value("key") == u"name") {
+                    object.name = attrs.value("value").toString();
+                } else if (xml.name() == u"part") {
+                    const auto type = attrs.value("subtype");
+                    if (type == u"modifier_part" || type == u"negative_part"
+                        || type == u"support_blocker" || type == u"support_enforcer") {
+                        if (!account(32))
+                            return false;
+                        if (attrs.hasAttribute("firstid") || attrs.hasAttribute("lastid")) {
+                            bool firstOk, lastOk;
+                            const int first = attrs.value("firstid").toInt(&firstOk);
+                            const int last = attrs.value("lastid").toInt(&lastOk);
+                            if (!firstOk || !lastOk || first < 0 || first > last)
+                                return false;
+                            object.excludedFaces.append({first, last});
+                        } else {
+                            bool partOk;
+                            const int part = attrs.value("id").toInt(&partOk);
+                            if (!partOk || part <= 0)
+                                return false;
+                            object.excludedParts.insert(part);
+                        }
+                    }
+                }
+                xml.skipCurrentElement();
+            }
+            std::sort(object.excludedFaces.begin(), object.excludedFaces.end());
+        }
+        while (!xml.atEnd())
+            xml.readNext();
+        return !xml.hasError();
+    }
+
     QByteArray extract(const QString &path)
     {
         const auto *entry = m_directory.find(path);
@@ -789,6 +890,7 @@ private:
             if (!ok || id <= 0 || part.objects.contains(id) || !account(2 * sizeof(Object)))
                 return false;
             auto &object = part.objects[id];
+            object.name = xml.attributes().value("name").toString();
             while (xml.readNextStartElement()) {
                 if (xml.name() == u"mesh") {
                     if (!readMesh(xml, object))
@@ -850,7 +952,8 @@ private:
         return result;
     }
 
-    bool append(const Reference &ref, const Transform &parent, double parentUnit)
+    bool append(const Reference &ref, const Transform &parent, double parentUnit, MeshAccumulator &mesh,
+                const SlicerObject *filter = nullptr)
     {
         if (++m_instances > MaxTriangles || m_active.size() >= MaxComponentDepth) {
             m_limitExceeded = true;
@@ -868,15 +971,25 @@ private:
 
         // References map the child into its parent's coordinate system before the parent transform.
         const auto transform = parent.composedWith(ref.transform, parentUnit);
-        for (const auto &triangle : object->triangles) {
-            if (!m_mesh.append(transform.apply(object->vertices[triangle[0]], part->unit),
+        qsizetype range = 0;
+        for (qsizetype i = 0; i < object->triangles.size(); ++i) {
+            if (filter) {
+                while (range < filter->excludedFaces.size() && filter->excludedFaces.at(range).second < i)
+                    ++range;
+                if (range < filter->excludedFaces.size() && filter->excludedFaces.at(range).first <= i)
+                    continue;
+            }
+            const auto &triangle = object->triangles.at(i);
+            if (!mesh.append(transform.apply(object->vertices[triangle[0]], part->unit),
                                transform.apply(object->vertices[triangle[1]], part->unit),
                                transform.apply(object->vertices[triangle[2]], part->unit)))
                 return false;
         }
         m_active.insert(key);
         for (const auto &component : object->components) {
-            if (!append(component, transform, part->unit))
+            if (filter && filter->excludedParts.contains(component.objectId))
+                continue;
+            if (!append(component, transform, part->unit, mesh))
                 return false;
         }
         m_active.remove(key);
@@ -885,7 +998,6 @@ private:
 
     ZipDirectory m_directory;
     QZipReader m_zip;
-    MeshAccumulator &m_mesh;
     QHash<QString, std::shared_ptr<ModelPart>> m_parts;
     QSet<QPair<QString, int>> m_active;
     qint64 m_bytes = 0;
@@ -900,7 +1012,7 @@ MeshData failure(const QString &message)
     return data;
 }
 
-MeshData read(const QString &path, bool keepGeometry)
+MeshData read(const QString &path, bool keepGeometry, QVector<MeshLoader::NamedMesh> *parts = nullptr)
 {
     const QFileInfo info(path);
     const auto extension = info.suffix().toLower();
@@ -923,8 +1035,8 @@ MeshData read(const QString &path, bool keepGeometry)
     } else if (extension == "obj") {
         valid = readObj(file, mesh);
     } else {
-        ThreeMfReader reader(file, mesh);
-        valid = reader.read();
+        ThreeMfReader reader(file);
+        valid = reader.read(mesh, parts);
         limit = reader.limitExceeded();
     }
 
@@ -932,6 +1044,8 @@ MeshData read(const QString &path, bool keepGeometry)
         return failure(tr("The mesh exceeds the processing limits."));
     if (!valid || file.error() != QFileDevice::NoError)
         return failure(tr("The mesh file is invalid or truncated."));
+    if (parts && !parts->isEmpty())
+        return {};
     if (!mesh.hasTriangles())
         return failure(tr("The mesh contains no triangles."));
     return mesh.finish();
@@ -968,8 +1082,25 @@ MeshStats MeshLoader::stats(const QString &path)
     return readSafely(path, false).stats;
 }
 
-// Stub — codex implements (phase 2).
-QVector<MeshLoader::NamedMesh> MeshLoader::loadParts(const QString &path, QString *error) {
-    Q_UNUSED(error);
-    return {NamedMesh{QFileInfo(path).completeBaseName(), load(path)}};
+QVector<MeshLoader::NamedMesh> MeshLoader::loadParts(const QString &path, QString *error)
+{
+    QVector<NamedMesh> parts;
+    MeshData data;
+    try {
+        const QFileInfo info(path);
+        if (info.suffix().compare("3mf", Qt::CaseInsensitive) == 0) {
+            data = read(path, true, &parts);
+        } else {
+            auto mesh = load(path);
+            if (mesh.ok())
+                parts.append({info.completeBaseName(), std::move(mesh)});
+            else
+                data = std::move(mesh);
+        }
+    } catch (const std::bad_alloc &) {
+        data = failure(tr("There is not enough memory to load the mesh."));
+    }
+    if (error)
+        *error = data.stats.error;
+    return data.ok() ? parts : QVector<NamedMesh>();
 }
