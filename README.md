@@ -1,6 +1,6 @@
 # MeshVault
 
-![MeshVault showing a gear from the library](docs/screenshot.png)
+![MeshVault showing a spur gear from the library](docs/screenshot.png)
 
 A native Omarchy desktop app for browsing, viewing, organizing, and sending
 your 3D print files (STL, 3MF, OBJ). One binary, Qt 6 Quick + Quick 3D,
@@ -44,6 +44,8 @@ window that follows Omarchy's accent color and rounding.
 
 ## Cleaning up
 
+![The Cleanup screen with a 3MF to convert, a duplicate download, plate copies and a loose file](docs/cleanup.png)
+
 MeshVault manages your 3D library rooted at `~/Work/3d-prints` and pulls new
 files from import folders (`~/Downloads`). Folders outside your managed library
 (such as code repositories in `~/Projects`) are **index-only** and are never
@@ -72,6 +74,8 @@ moved, renamed, or trashed.
   view.
 
 ## AI names and tags
+
+![AI suggestions for names, categories and tags, ready to review](docs/ai-tags.png)
 
 AI tagging is optional and off until you add an NVIDIA API key (free at
 [build.nvidia.com](https://build.nvidia.com)). Add it one of three ways:
