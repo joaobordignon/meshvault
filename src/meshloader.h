@@ -44,4 +44,10 @@ MeshData load(const QString &path);
 // or > 50M triangles with an error).
 MeshStats stats(const QString &path);
 
+// v2 phase 2 (codex): a 3MF's build items as separate meshes, transforms
+// applied, for the STL exporter. `name` is the object's name attribute or
+// "Object <id>". Other formats return one part named after the file.
+struct NamedMesh { QString name; MeshData mesh; };
+QVector<NamedMesh> loadParts(const QString &path, QString *error = nullptr);
+
 }

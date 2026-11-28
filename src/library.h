@@ -99,6 +99,14 @@ public:
     // Entry by path regardless of filter (empty map if not indexed).
     Q_INVOKABLE QVariantMap entry(const QString &path) const;
 
+    // --- v2 phase 2 (codex): keep the index in step with Vault's changes
+    // without a full rescan. All save the index and refilter.
+    // {old, new} pairs flattened; favorites, manual category and recent
+    // follow the file.
+    void followMoves(const QStringList &oldNewPairs);
+    void removePaths(const QStringList &paths);     // trashed
+    void addPaths(const QStringList &paths);        // created/restored; stats on the spot
+
     // Synchronous building blocks, used by scan(), the CLI, and tests.
     static QVector<LibraryEntry> scanDirectories(const QStringList &dirs, int maxFiles = 8000);
     static QString categorize(const QString &path, QStringList *tags = nullptr);

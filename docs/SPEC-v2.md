@@ -62,3 +62,21 @@ Terms AND together, case-insensitive.
 ## Team
 Claude orchestrates/QA. Codex: C++ (core, file ops, export, thumbnails, AI
 client). Antigravity: QML UI and the online tab. Hermes is not on this one.
+
+## Phase 2 details (contracts: src/vault.h, trash.h, journal.h, exporter.h, fileops.h)
+- **Modifiable** = inside the managed root (~/Work/3d-prints) or an import
+  dir (~/Downloads). Everything else (~/Projects, ~/Work/<other repos>,
+  ~/Documents) is index-only: Rename/Trash/Export disabled with a tooltip.
+- **Cleanup plan** (Cleanup view), one undoable batch, rows can be unticked:
+  1. *export* — every modifiable 3MF → STLs beside it (in the root) or in
+     its target project dir (import dirs); 3MF trashed after verify.
+  2. *duplicate* — byte-identical copies: keep the one inside the root
+     (else the oldest path), trash the rest.
+  3. *placeholder* — MakerWorld "MW 1.0" stubs / unreadable files < 16 KB.
+  4. *move* — import-dir files → <root>/<Category>/<Project>/.
+  Existing folders inside the root are NOT reshuffled in phase 2 (AI clean
+  names/categories come in phase 3).
+- Trash view lists trashed items with days left, Restore, and "Empty items
+  older than 10 days" (= purge). Purge also runs at startup.
+- Ctrl+Z undoes the last batch (rename, trash, export, cleanup), with a
+  toast "… · Undo".

@@ -12,6 +12,11 @@ HEADERS += \
     src/searchquery.h \
     src/launcher.h \
     src/cli.h \
+    src/fileops.h \
+    src/trash.h \
+    src/journal.h \
+    src/exporter.h \
+    src/vault.h \
     src/theme.h \
     src/translator.h
 
@@ -24,6 +29,11 @@ SOURCES += \
     src/searchquery.cpp \
     src/launcher.cpp \
     src/cli.cpp \
+    src/fileops.cpp \
+    src/trash.cpp \
+    src/journal.cpp \
+    src/exporter.cpp \
+    src/vault.cpp \
     src/theme.cpp \
     src/translator.cpp
 

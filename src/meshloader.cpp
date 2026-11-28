@@ -967,3 +967,9 @@ MeshStats MeshLoader::stats(const QString &path)
 {
     return readSafely(path, false).stats;
 }
+
+// Stub — codex implements (phase 2).
+QVector<MeshLoader::NamedMesh> MeshLoader::loadParts(const QString &path, QString *error) {
+    Q_UNUSED(error);
+    return {NamedMesh{QFileInfo(path).completeBaseName(), load(path)}};
+}

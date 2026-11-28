@@ -12,6 +12,7 @@
 
 #include "cli.h"
 #include "launcher.h"
+#include "vault.h"
 #include "library.h"
 #include "meshgeometry.h"
 #include "theme.h"
@@ -43,6 +44,7 @@ int main(int argc, char *argv[]) {
     Theme theme;
     Library library;
     Launcher launcher;
+    Vault vault(&library);
 
     // `meshvault file.stl` and `meshvault open file.stl` both open that file.
     QString initialFile;
@@ -62,6 +64,7 @@ int main(int argc, char *argv[]) {
     engine.rootContext()->setContextProperty("theme", &theme);
     engine.rootContext()->setContextProperty("library", &library);
     engine.rootContext()->setContextProperty("launcher", &launcher);
+    engine.rootContext()->setContextProperty("vault", &vault);
     engine.rootContext()->setContextProperty("initialFile", initialFile);
     engine.load(QUrl("qrc:/Main.qml"));
     if (engine.rootObjects().isEmpty())

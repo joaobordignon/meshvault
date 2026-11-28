@@ -1016,3 +1016,8 @@ QString Library::agentSummary(const QString &path) const {
                  tr("health: %1").arg(health.isEmpty() ? tr("ok") : health.join(", "))));
     return lines.join('\n');
 }
+
+// Stubs — codex implements (phase 2).
+void Library::followMoves(const QStringList &) {}
+void Library::removePaths(const QStringList &) {}
+void Library::addPaths(const QStringList &) {}
