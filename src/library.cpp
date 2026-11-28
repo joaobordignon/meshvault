@@ -29,6 +29,16 @@
 #include <limits>
 #include <utility>
 
+QStringList LibraryEntry::allTags() const {
+    if (customTags.isEmpty())
+        return tags;
+    auto combined = tags;
+    for (const auto &tag : customTags)
+        if (!combined.contains(tag, Qt::CaseInsensitive))
+            combined.append(tag);
+    return combined;
+}
+
 namespace {
 
 constexpr int kIndexVersion = 2;
@@ -88,7 +98,7 @@ QVariant entryRole(const LibraryEntry &e, int role) {
     case Role::NameRole: return e.name;
     case Role::ExtRole: return e.ext;
     case Role::CategoryRole: return e.category;
-    case Role::TagsRole: return e.tags;
+    case Role::TagsRole: return e.allTags();
     case Role::SizeRole: return e.size;
     case Role::ModifiedRole: return e.modified;
     case Role::TrianglesRole: return e.triangles;
@@ -123,9 +133,9 @@ bool matchesView(const LibraryEntry &entry, const QString &view, const QStringLi
     if (view == ":trash" || view == ":online")
         return false;
     if (view.startsWith('#'))
-        return entry.tags.contains(view.mid(1), Qt::CaseInsensitive);
+        return entry.allTags().contains(view.mid(1), Qt::CaseInsensitive);
     if (view.startsWith(":tag:"))
-        return entry.tags.contains(view.mid(5), Qt::CaseInsensitive);
+        return entry.allTags().contains(view.mid(5), Qt::CaseInsensitive);
     return view.isEmpty() || view == ":all" || view == ":inbox"
         || entry.category.compare(view, Qt::CaseInsensitive) == 0;
 }
@@ -522,7 +532,10 @@ void Library::scan() {
             // Preserve user overrides (favorites and manual categories) from the existing library.
             QHash<QString, bool> favMap;
             QHash<QString, QString> manualCatMap;
+            QHash<QString, QPair<QStringList, bool>> aiMetadata;
             for (const LibraryEntry &oldEntry : m_entries) {
+                if (!oldEntry.customTags.isEmpty() || oldEntry.aiTagged)
+                    aiMetadata.insert(oldEntry.path, {oldEntry.customTags, oldEntry.aiTagged});
                 if (oldEntry.favorite)
                     favMap.insert(oldEntry.path, true);
                 if (oldEntry.categoryManual && !oldEntry.category.isEmpty())
@@ -530,6 +543,9 @@ void Library::scan() {
             }
 
             for (LibraryEntry &entry : scannedEntries) {
+                const auto metadata = aiMetadata.value(entry.path);
+                entry.customTags = metadata.first;
+                entry.aiTagged = metadata.second;
                 if (favMap.value(entry.path, false))
                     entry.favorite = true;
                 if (manualCatMap.contains(entry.path)) {
@@ -815,6 +831,8 @@ void Library::load() {
 
     QHash<QString, bool> configFavorites;
     QHash<QString, QString> configManualCategories;
+    QJsonObject configTags;
+    QSet<QString> taggedPaths;
 
     QFile configFile(m_dataDir + "/config.json");
     const bool configExists = configFile.exists();
@@ -835,6 +853,9 @@ void Library::load() {
             if (!p.isEmpty())
                 configFavorites.insert(p, true);
         }
+        configTags = cfg.value("tags").toObject();
+        for (const auto &path : cfg.value("aiTagged").toArray())
+            taggedPaths.insert(path.toString());
         const QJsonObject manualObj = cfg.value("manualCategories").toObject();
         for (auto it = manualObj.begin(); it != manualObj.end(); ++it) {
             if (!it.value().toString().isEmpty())
@@ -899,19 +920,29 @@ void Library::load() {
                 e.category = configManualCategories.value(e.path);
                 e.categoryManual = true;
             }
+            for (const auto &tag : configTags.value(e.path).toArray())
+                if (tag.isString() && !tag.toString().isEmpty())
+                    e.customTags.append(tag.toString());
+            e.aiTagged = taggedPaths.contains(e.path);
             m_entries.append(e);
         }
     }
 }
 
-void Library::save() const {
+bool Library::save() const {
     QDir().mkpath(m_dataDir);
 
     QJsonArray favArray;
     QJsonObject manualCategoriesObj;
     QJsonArray entriesArray;
+    QJsonObject tags;
+    QJsonArray aiTaggedPaths;
 
     for (const LibraryEntry &e : m_entries) {
+        if (!e.customTags.isEmpty())
+            tags.insert(e.path, QJsonArray::fromStringList(e.customTags));
+        if (e.aiTagged)
+            aiTaggedPaths.append(e.path);
         if (e.favorite)
             favArray.append(e.path);
         if (e.categoryManual && !e.category.isEmpty())
@@ -941,22 +972,22 @@ void Library::save() const {
     QFile existingConfig(m_dataDir + "/config.json");
     if (existingConfig.open(QIODevice::ReadOnly))
         configObj = QJsonDocument::fromJson(existingConfig.readAll()).object();
+    configObj.insert("tags", tags);
+    configObj.insert("aiTagged", aiTaggedPaths);
     configObj.insert("directories", QJsonArray::fromStringList(m_directories));
     configObj.insert("recent", QJsonArray::fromStringList(m_recent));
     configObj.insert("favorites", favArray);
     configObj.insert("manualCategories", manualCategoriesObj);
 
-    QSaveFile configSave(m_dataDir + "/config.json");
-    if (configSave.open(QIODevice::WriteOnly)) {
-        configSave.write(QJsonDocument(configObj).toJson(QJsonDocument::Indented));
-        configSave.commit();
-    }
-
-    QSaveFile libSave(m_dataDir + "/library.json");
-    if (libSave.open(QIODevice::WriteOnly)) {
-        libSave.write(QJsonDocument(QJsonObject{{"version", kIndexVersion}, {"entries", entriesArray}}).toJson(QJsonDocument::Indented));
-        libSave.commit();
-    }
+    const auto atomicSave = [](const QString &path, const QJsonDocument &document) {
+        const auto bytes = document.toJson(QJsonDocument::Indented);
+        QSaveFile file(path);
+        return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size() && file.commit();
+    };
+    const bool configSaved = atomicSave(m_dataDir + "/config.json", QJsonDocument(configObj));
+    const bool indexSaved = atomicSave(m_dataDir + "/library.json",
+        QJsonDocument(QJsonObject{{"version", kIndexVersion}, {"entries", entriesArray}}));
+    return configSaved && indexSaved;
 }
 
 void Library::refilter() {
@@ -1023,7 +1054,7 @@ QVariantList Library::topTags(int limit) const {
     QMap<QString, QPair<QString, int>> counts;
     for (const auto &entry : m_entries) {
         QSet<QString> seen;
-        for (const auto &tag : entry.tags) {
+        for (const auto &tag : entry.allTags()) {
             const auto key = tag.toCaseFolded();
             if (key.isEmpty() || seen.contains(key))
                 continue;
@@ -1199,8 +1230,132 @@ void Library::addPaths(const QStringList &paths) {
     }
 }
 
-// Stubs — codex implements (phase 3).
-void Library::setTags(const QString &, const QStringList &) {}
-QStringList Library::userTags(const QString &) const { return {}; }
-void Library::markAiTagged(const QString &) {}
-bool Library::aiTagged(const QString &) const { return false; }
+namespace {
+
+QStringList cleanUserTags(const QStringList &tags)
+{
+    QStringList clean;
+    for (const auto &tag : tags) {
+        const auto text = tag.trimmed();
+        if (!text.isEmpty() && !clean.contains(text, Qt::CaseInsensitive))
+            clean.append(text);
+    }
+    return clean;
+}
+
+} // namespace
+
+void Library::setTags(const QString &path, const QStringList &tags)
+{
+    const auto clean = normalizePath(path);
+    for (auto &entry : m_entries) {
+        if (entry.path != clean)
+            continue;
+        const auto updated = cleanUserTags(tags);
+        if (entry.customTags != updated) {
+            entry.customTags = updated;
+            save();
+            refilter();
+        }
+        break;
+    }
+}
+
+QStringList Library::userTags(const QString &path) const
+{
+    const auto clean = normalizePath(path);
+    for (const auto &entry : m_entries)
+        if (entry.path == clean)
+            return entry.customTags;
+    return {};
+}
+
+void Library::markAiTagged(const QString &path)
+{
+    const auto clean = normalizePath(path);
+    for (auto &entry : m_entries) {
+        if (entry.path == clean && !entry.aiTagged) {
+            entry.aiTagged = true;
+            save();
+            refilter();
+            return;
+        }
+    }
+}
+
+bool Library::aiTagged(const QString &path) const
+{
+    const auto clean = normalizePath(path);
+    for (const auto &entry : m_entries)
+        if (entry.path == clean)
+            return entry.aiTagged;
+    return false;
+}
+
+bool Library::applyAiMetadata(const QVariantList &rows)
+{
+    QHash<QString, QVariantMap> byPath;
+    for (const auto &row : rows) {
+        const auto item = row.toMap();
+        byPath.insert(normalizePath(item.value("path").toString()), item);
+    }
+    bool updated = false;
+    for (auto &entry : m_entries) {
+        const auto item = byPath.constFind(entry.path);
+        if (item == byPath.cend())
+            continue;
+        entry.customTags = cleanUserTags(entry.customTags + item->value("tags").toStringList());
+        const auto category = item->value("category").toString().trimmed();
+        if (!category.isEmpty()) {
+            entry.category = category;
+            entry.categoryManual = true;
+        }
+        entry.aiTagged = true;
+        updated = true;
+    }
+    if (!updated)
+        return false;
+    const bool saved = save();
+    refilter();
+    return saved;
+}
+
+
+QVariantList Library::snapshotAiMetadata(const QStringList &paths) const
+{
+    const QSet<QString> selected(paths.cbegin(), paths.cend());
+    QVariantList snapshot;
+    for (const auto &entry : m_entries) {
+        if (selected.contains(entry.path)) {
+            snapshot.append(QVariantMap{{"path", entry.path}, {"tags", entry.customTags},
+                {"category", entry.category}, {"categoryManual", entry.categoryManual}, {"aiTagged", entry.aiTagged}});
+        }
+    }
+    return snapshot;
+}
+
+bool Library::restoreAiMetadata(const QVariantList &rows)
+{
+    QHash<QString, QVariantMap> byPath;
+    for (const auto &row : rows) {
+        const auto item = row.toMap();
+        byPath.insert(item.value("path").toString(), item);
+    }
+    const auto matches = std::count_if(m_entries.cbegin(), m_entries.cend(), [&](const auto &entry) {
+        return byPath.contains(entry.path);
+    });
+    if (matches != byPath.size())
+        return false;
+    for (auto &entry : m_entries) {
+        const auto state = byPath.constFind(entry.path);
+        if (state != byPath.cend()) {
+            entry.customTags = state->value("tags").toStringList();
+            entry.category = state->value("category").toString();
+            entry.categoryManual = state->value("categoryManual").toBool();
+            entry.aiTagged = state->value("aiTagged").toBool();
+        }
+    }
+    const bool saved = save();
+    refilter();
+    return saved;
+}

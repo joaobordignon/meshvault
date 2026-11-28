@@ -39,7 +39,7 @@ ApplicationWindow {
     property string currentPath: ""
     property bool showInfo: false
     property bool showHelp: false
-    property string activeSection: "all" // "inbox", "all", "favorites", "recent", "cleanup", "trash", "online"
+    property string activeSection: "all" // "inbox", "all", "favorites", "recent", "cleanup", "aitags", "trash", "online"
     property int badgeRevision: 0
     property string renameTargetPath: ""
 
@@ -49,7 +49,8 @@ ApplicationWindow {
                                      minTriField.activeFocus ||
                                      maxTriField.activeFocus ||
                                      renameInput.activeFocus ||
-                                     renamePopup.opened
+                                     renamePopup.opened ||
+                                     aiTagsPane.anyEditing
 
     Connections {
         target: library
@@ -70,6 +71,15 @@ ApplicationWindow {
         }
         function onPlanChanged() { root.badgeRevision++ }
         function onTrashChanged() { root.badgeRevision++ }
+    }
+
+    Connections {
+        target: tagger
+        function onFailed(message) {
+            root.showToast(message, true, false)
+        }
+        function onSuggestionsChanged() { root.badgeRevision++ }
+        function onConfigChanged() { root.badgeRevision++ }
     }
 
     // --- Query manipulation helpers (Advanced popup & tag clicks write into the search bar) ---
@@ -224,6 +234,14 @@ ApplicationWindow {
         vault.exportStl(target, trashSource)
     }
 
+    function triggerTagWithAi(path) {
+        const target = path || root.currentPath
+        if (!target)
+            return
+        root.selectSection("aitags")
+        tagger.tagPaths([target])
+    }
+
     // --- Keyboard Shortcuts ---
     Shortcut {
         sequence: "?"
@@ -273,13 +291,13 @@ ApplicationWindow {
     Shortcut {
         sequence: "F2"
         context: Qt.ApplicationShortcut
-        enabled: !root.isTyping && root.activeSection !== "cleanup" && root.activeSection !== "trash"
+        enabled: !root.isTyping && root.activeSection !== "cleanup" && root.activeSection !== "aitags" && root.activeSection !== "trash"
         onActivated: root.openRenameDialog(root.currentPath)
     }
     Shortcut {
         sequence: "Delete"
         context: Qt.ApplicationShortcut
-        enabled: !root.isTyping && root.activeSection !== "cleanup" && root.activeSection !== "trash"
+        enabled: !root.isTyping && root.activeSection !== "cleanup" && root.activeSection !== "aitags" && root.activeSection !== "trash"
         onActivated: root.trashSingleFile(root.currentPath)
     }
     Shortcut {
@@ -297,13 +315,13 @@ ApplicationWindow {
     Shortcut {
         sequences: ["Left", "H"]
         context: Qt.ApplicationShortcut
-        enabled: !root.isTyping && root.activeSection !== "cleanup" && root.activeSection !== "trash"
+        enabled: !root.isTyping && root.activeSection !== "cleanup" && root.activeSection !== "aitags" && root.activeSection !== "trash"
         onActivated: libraryPane.moveLeft()
     }
     Shortcut {
         sequence: "Right"
         context: Qt.ApplicationShortcut
-        enabled: !root.isTyping && root.activeSection !== "cleanup" && root.activeSection !== "trash"
+        enabled: !root.isTyping && root.activeSection !== "cleanup" && root.activeSection !== "aitags" && root.activeSection !== "trash"
         onActivated: libraryPane.moveRight()
     }
     Shortcut {
@@ -320,13 +338,13 @@ ApplicationWindow {
     Shortcut {
         sequences: ["Up", "K"]
         context: Qt.ApplicationShortcut
-        enabled: !root.isTyping && root.activeSection !== "cleanup" && root.activeSection !== "trash"
+        enabled: !root.isTyping && root.activeSection !== "cleanup" && root.activeSection !== "aitags" && root.activeSection !== "trash"
         onActivated: libraryPane.moveUp()
     }
     Shortcut {
         sequences: ["Down", "J"]
         context: Qt.ApplicationShortcut
-        enabled: !root.isTyping && root.activeSection !== "cleanup" && root.activeSection !== "trash"
+        enabled: !root.isTyping && root.activeSection !== "cleanup" && root.activeSection !== "aitags" && root.activeSection !== "trash"
         onActivated: libraryPane.moveDown()
     }
     Shortcut {
@@ -336,7 +354,7 @@ ApplicationWindow {
         onActivated: {
             if (root.activeSection === "trash")
                 trashPane.restoreSelected()
-            else if (root.activeSection !== "cleanup")
+            else if (root.activeSection !== "cleanup" && root.activeSection !== "aitags")
                 libraryPane.openSelected()
         }
     }
@@ -753,6 +771,15 @@ ApplicationWindow {
                         }
                     }
                     NavRow {
+                        sectionId: "aitags"
+                        iconText: "✦"
+                        labelText: qsTr("AI tags")
+                        badgeCount: {
+                            root.badgeRevision
+                            return tagger.untaggedCount
+                        }
+                    }
+                    NavRow {
                         sectionId: "trash"
                         iconText: "🗑"
                         labelText: qsTr("Trash")
@@ -834,7 +861,7 @@ ApplicationWindow {
                                 anchors.fill: parent
                                 hoverEnabled: true
                                 onClicked: {
-                                    if (root.activeSection === "cleanup" || root.activeSection === "trash")
+                                    if (root.activeSection === "cleanup" || root.activeSection === "aitags" || root.activeSection === "trash")
                                         root.selectSection("all")
                                     root.toggleQueryToken("#" + modelData.tag)
                                 }
@@ -866,6 +893,14 @@ ApplicationWindow {
                     visible: root.activeSection === "cleanup"
                 }
 
+                // A2. AI Names & Tags Review Screen
+                AiTagsPane {
+                    id: aiTagsPane
+                    anchors.fill: parent
+                    visible: root.activeSection === "aitags"
+                    currentExplorerPath: root.currentPath
+                }
+
                 // B. Trash Screen
                 TrashPane {
                     id: trashPane
@@ -877,7 +912,7 @@ ApplicationWindow {
                 SplitView {
                     id: mainSplit
                     anchors.fill: parent
-                    visible: root.activeSection !== "cleanup" && root.activeSection !== "trash"
+                    visible: root.activeSection !== "cleanup" && root.activeSection !== "aitags" && root.activeSection !== "trash"
                     orientation: Qt.Horizontal
 
                     handle: Rectangle {
@@ -903,6 +938,7 @@ ApplicationWindow {
                         onRenameRequested: function(path) { root.openRenameDialog(path) }
                         onTrashRequested: function(path) { root.trashSingleFile(path) }
                         onExportStlRequested: function(path, trashSource) { root.triggerExportStl(path, trashSource) }
+                        onTagWithAiRequested: function(path) { root.triggerTagWithAi(path) }
                     }
 
                     // RIGHT: Toolbar + 3D Viewport + Info Bar
@@ -1341,6 +1377,9 @@ ApplicationWindow {
                                 onExportStlRequested: function(path, trashSource) {
                                     root.triggerExportStl(path, trashSource)
                                 }
+                                onTagWithAiRequested: function(path) {
+                                    root.triggerTagWithAi(path)
+                                }
                             }
                         }
                     }
@@ -1733,7 +1772,7 @@ ApplicationWindow {
                 Item { Layout.fillWidth: true }
             }
 
-            // Flags: Favorites / Duplicates / Has problems
+            // Flags: Favorites / Duplicates / Has problems / AI-tagged / Not AI-tagged
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 6
@@ -1743,38 +1782,45 @@ ApplicationWindow {
                     font.pixelSize: 12
                     color: "#8a8a94"
                     Layout.preferredWidth: 78
+                    Layout.alignment: Qt.AlignTop
                 }
 
-                Repeater {
-                    model: [
-                        { token: "is:fav", label: qsTr("Favorites") },
-                        { token: "is:dup", label: qsTr("Duplicates") },
-                        { token: "is:broken", label: qsTr("Has problems") }
-                    ]
-                    delegate: ToolButton {
-                        flat: true
-                        implicitHeight: 24
-                        readonly property bool active: {
-                            searchInput.text
-                            return root.hasQueryToken(modelData.token)
-                        }
-                        onClicked: root.toggleQueryToken(modelData.token)
-                        contentItem: Text {
-                            leftPadding: 8; rightPadding: 8
-                            text: modelData.label
-                            font.pixelSize: 11
-                            color: parent.active ? theme.accent : "#dcdce2"
-                            verticalAlignment: Text.AlignVCenter
-                        }
-                        background: Rectangle {
-                            radius: Math.min(3, theme.radius)
-                            color: parent.active ? "#22222b" : (parent.hovered ? "#1e1e26" : "#0e0e10")
-                            border.color: parent.active ? theme.accent : "#26262c"
-                            border.width: 1
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: 6
+
+                    Repeater {
+                        model: [
+                            { token: "is:fav", label: qsTr("Favorites") },
+                            { token: "is:dup", label: qsTr("Duplicates") },
+                            { token: "is:broken", label: qsTr("Has problems") },
+                            { token: "is:ai", label: qsTr("AI-tagged") },
+                            { token: "-is:ai", label: qsTr("Not AI-tagged") }
+                        ]
+                        delegate: ToolButton {
+                            flat: true
+                            implicitHeight: 24
+                            readonly property bool active: {
+                                searchInput.text
+                                return root.hasQueryToken(modelData.token)
+                            }
+                            onClicked: root.toggleQueryToken(modelData.token)
+                            contentItem: Text {
+                                leftPadding: 8; rightPadding: 8
+                                text: modelData.label
+                                font.pixelSize: 11
+                                color: parent.active ? theme.accent : "#dcdce2"
+                                verticalAlignment: Text.AlignVCenter
+                            }
+                            background: Rectangle {
+                                radius: Math.min(3, theme.radius)
+                                color: parent.active ? "#22222b" : (parent.hovered ? "#1e1e26" : "#0e0e10")
+                                border.color: parent.active ? theme.accent : "#26262c"
+                                border.width: 1
+                            }
                         }
                     }
                 }
-                Item { Layout.fillWidth: true }
             }
 
             // Sort order (name / newest / size / triangles)
@@ -1920,7 +1966,7 @@ ApplicationWindow {
                     ? decodeURIComponent(url.toString().replace(/^file:\/\//, ""))
                     : url.toString()
                 if (path !== "") {
-                    if (root.activeSection === "cleanup" || root.activeSection === "trash")
+                    if (root.activeSection === "cleanup" || root.activeSection === "aitags" || root.activeSection === "trash")
                         root.selectSection("all")
                     root.currentPath = path
                     library.markOpened(path)

@@ -8,6 +8,7 @@
 #include <QDateTime>
 #include <QString>
 #include <QVector>
+#include <QVariantList>
 
 struct JournalOp {
     enum Kind { Move, Trash, Create };
@@ -23,6 +24,7 @@ struct JournalBatch {
     QDateTime at;        // UTC
     QVector<JournalOp> ops;
     bool undone = false;
+    QVariantList aiBefore;
 };
 
 class Trash;
@@ -33,7 +35,8 @@ public:
 
     // Starts a batch and returns its id; ops are appended with record()
     // as they succeed, so a crash mid-batch leaves an accurate record.
-    QString begin(const QString &label);
+    QString begin(const QString &label, const QVariantList &aiBefore = {});
+    bool finishAiUndo(const QString &batchId, QString *error);
     void record(const QString &batchId, const JournalOp &op);
     bool record(const QString &batchId, const JournalOp &op, QString *error);
     void commit(const QString &batchId);   // drops it if it has no ops

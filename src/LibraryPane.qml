@@ -17,6 +17,7 @@ Rectangle {
     signal renameRequested(string path)
     signal trashRequested(string path)
     signal exportStlRequested(string path, bool trashSource)
+    signal tagWithAiRequested(string path)
 
     property string currentPath: ""
     property string activeSection: "all" // "inbox", "all", "favorites", "recent", "cleanup", "trash", "online"
@@ -462,6 +463,13 @@ Rectangle {
                             ? qsTr("Outside your library folder — MeshVault only indexes it")
                             : ""
                         onTriggered: root.exportStlRequested(root.contextMenuPath, true)
+                    }
+
+                    ContextRow {
+                        visible: tagger.hasKey
+                        labelText: qsTr("Tag with AI")
+                        rowEnabled: !tagger.running && !vault.busy
+                        onTriggered: root.tagWithAiRequested(root.contextMenuPath)
                     }
 
                     ContextRow {

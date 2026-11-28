@@ -16,9 +16,15 @@ window that follows Omarchy's accent color and rounding.
 
 - **Search & Advanced filter**: structured query syntax (`#tag`, `ext:3mf`,
   `cat:mechanical`, `size<50`, `tri>100k`, `is:fav`, `is:dup`, `is:broken`,
-  `-word`) with an **Advanced ▾** popup that writes directly to the search bar.
-- **Smart-view sidebar**: Inbox, All, Favorites, Recent, Cleanup, Trash,
-  Online, and top tags with count badges.
+  `is:ai`, `-is:ai`, `-word`) with an **Advanced ▾** popup that writes directly
+  to the search bar.
+- **Smart-view sidebar**: Inbox, All, Favorites, Recent, Cleanup, AI tags,
+  Trash, Online, and top tags with count badges.
+- **AI names & tags** (sidebar **AI tags**): sends a 512 px thumbnail and model
+  metadata to NVIDIA's vision model (`nvidia/nemotron-3.5-super-vl-120b-a12b`)
+  to suggest a clean name, category, project folder, and 3–8 tags. Review,
+  edit, and accept suggestions row by row before applying them in a single
+  undoable batch.
 - **Thumbnail grid**: rendered CPU thumbnails, format badges, health dots,
   resizable split pane, right-click context actions, and adjustable card size
   (`Ctrl+=` / `Ctrl+-`).

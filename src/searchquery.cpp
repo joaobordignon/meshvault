@@ -78,7 +78,9 @@ SearchQuery SearchQuery::parse(const QString &text)
     for (const auto &term : tokenize(text)) {
         const QString token = term.toLower();
         const auto match = comparison.match(token);
-        if (token.startsWith('-') && token.size() > 1) {
+        if (token == "-is:ai") {
+            query.flags.append("-ai");
+        } else if (token.startsWith('-') && token.size() > 1) {
             query.excluded.append(term.mid(1));
         } else if (token.startsWith('#') && token.size() > 1) {
             query.tags.append(term.mid(1));
@@ -86,7 +88,7 @@ SearchQuery SearchQuery::parse(const QString &text)
             query.exts.append(term.mid(4));
         } else if (token.startsWith("cat:") && token.size() > 4) {
             query.categories.append(term.mid(4));
-        } else if (token == "is:fav" || token == "is:dup" || token == "is:broken") {
+        } else if (token == "is:fav" || token == "is:dup" || token == "is:broken" || token == "is:ai") {
             query.flags.append(token.mid(3));
         } else if (match.hasMatch()) {
             bool ok;
@@ -114,10 +116,11 @@ SearchQuery SearchQuery::parse(const QString &text)
 
 bool SearchQuery::matches(const LibraryEntry &entry) const
 {
-    const auto matchWord = [&entry](const QString &term) {
+    const auto entryTags = entry.allTags();
+    const auto matchWord = [&entry, &entryTags](const QString &term) {
         const auto contains = [&term](const QString &field) { return field.contains(term, Qt::CaseInsensitive); };
         return contains(entry.name) || contains(entry.category) || contains(entry.path)
-            || std::any_of(entry.tags.cbegin(), entry.tags.cend(), contains);
+            || std::any_of(entryTags.cbegin(), entryTags.cend(), contains);
     };
 
     if (!std::all_of(words.cbegin(), words.cend(), matchWord)
@@ -125,7 +128,7 @@ bool SearchQuery::matches(const LibraryEntry &entry) const
         return false;
 
     for (const auto &tag : tags) {
-        if (!matchesTag(entry.tags, tag))
+        if (!matchesTag(entryTags, tag))
             return false;
     }
     for (const auto &ext : exts) {
@@ -144,7 +147,8 @@ bool SearchQuery::matches(const LibraryEntry &entry) const
         && (maxTriangles < 0 || (entry.triangles >= 0 && entry.triangles < maxTriangles))
         && (!flags.contains("fav") || entry.favorite)
         && (!flags.contains("dup") || !entry.duplicateOf.isEmpty())
-        && (!flags.contains("broken") || !entry.health.isEmpty());
+        && (!flags.contains("broken") || !entry.health.isEmpty())
+        && (!flags.contains("ai") || entry.aiTagged) && (!flags.contains("-ai") || !entry.aiTagged);
 }
 
 bool SearchQuery::isEmpty() const

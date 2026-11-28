@@ -310,16 +310,16 @@ bool placeholder(const QString &path, const LibraryEntry *entry = nullptr)
 struct Vault::Work {
     std::unique_ptr<QLockFile> lock;
     QStringList roots, changes, errors;
-    QVariantList items;
-    QString batch, success;
+    QVariantList items, applyMetadata, undoMetadata;
+    QString batch, success, aiUndoBatch;
     int reusedExports = 0;
     std::unique_ptr<Trash> trash;
     std::unique_ptr<Journal> journal;
     std::function<void(const QString &, bool)> progress;
     const std::atomic_bool *canceled = nullptr;
 
-    bool begin(const QString &label) {
-        batch = journal->begin(label);
+    bool begin(const QString &label, const QVariantList &aiBefore = {}) {
+        batch = journal->begin(label, aiBefore);
         if (!batch.isEmpty())
             return true;
         errors.append(Vault::tr("Could not start an undo batch."));
@@ -583,7 +583,6 @@ void Vault::startWork(int total, std::function<void(Work &)> action)
     connect(&m_work, &QFutureWatcher<void>::finished, this, [this, result] {
         if (result->lock) {
             m_trash = std::make_unique<Trash>(m_dataDir, result->roots);
-            m_journal = std::make_unique<Journal>(m_dataDir);
         }
         if (m_library) {
             QStringList moves, removed, added;
@@ -600,8 +599,32 @@ void Vault::startWork(int total, std::function<void(Work &)> action)
             m_library->removePaths(removed);
             m_library->followMoves(moves);
             m_library->addPaths(added);
+            if (!result->applyMetadata.isEmpty()) {
+                QHash<QString, QString> movedPaths;
+                for (qsizetype i = 0; i < moves.size(); i += 2)
+                    movedPaths.insert(moves.at(i), moves.at(i + 1));
+                for (auto &value : result->applyMetadata) {
+                    auto row = value.toMap();
+                    const auto original = row.value("path").toString();
+                    row.insert("path", movedPaths.value(original, original));
+                    value = row;
+                }
+                if (!m_library->applyAiMetadata(result->applyMetadata))
+                    result->errors.append(tr("Could not save AI tags and categories."));
+            }
+            if (!result->undoMetadata.isEmpty()) {
+                if (m_library->restoreAiMetadata(result->undoMetadata)) {
+                    QString error;
+                    if (!result->journal->finishAiUndo(result->aiUndoBatch, &error))
+                        result->errors.append(error);
+                } else {
+                    result->errors.append(tr("Could not restore the previous AI tags and categories."));
+                }
+            }
             m_library->m_fileWorkActive = false;
         }
+        if (result->lock)
+            m_journal = std::make_unique<Journal>(m_dataDir);
         result->lock.reset();
         m_operationItems = result->items;
         m_running = false;
@@ -762,6 +785,90 @@ void Vault::exportStlTo(const QString &threeMfPath, const QString &directory, bo
     });
 }
 
+bool Vault::hasPendingPlateCopy(const QString &path)
+{
+    const QFileInfo file(path);
+    if (file.suffix().compare("3mf", Qt::CaseInsensitive) == 0
+        || plateCount().match(file.completeBaseName()).hasMatch())
+        return false;
+    MeshData source;
+    bool loaded = false;
+    for (const auto &sibling : file.dir().entryInfoList(QDir::Files | QDir::NoSymLinks, QDir::Name)) {
+        const auto other = sibling.absoluteFilePath();
+        if (path == other || !sameExtension(path, other) || !samePlateName(path, other))
+            continue;
+        if (!loaded) {
+            source = MeshLoader::loadForShape(path);
+            loaded = true;
+            if (!source.ok())
+                return false;
+        }
+        if (MeshLoader::sameShape(source, MeshLoader::loadForShape(other)))
+            return true;
+    }
+    return false;
+}
+
+void Vault::applyRenames(const QVariantList &rows)
+{
+    QVector<QPair<QString, QString>> moves;
+    QStringList sources;
+    if (!m_library) {
+        emit finished(false, tr("Could not start an undo batch."));
+        return;
+    }
+    for (const auto &row : rows) {
+        const auto item = row.toMap();
+        const auto source = cleanPath(item.value("path").toString());
+        const auto target = cleanPath(item.value("targetPath").toString());
+        if (sources.contains(source))
+            continue;
+        sources.append(source);
+        if (source == target || target.isEmpty())
+            continue;
+        if (!canModify(source) || !canModify(target) || !sameExtension(source, target)) {
+            emit finished(false, tr("Cannot apply this rename: %1").arg(source));
+            return;
+        }
+        moves.append({source, target});
+    }
+    const auto before = m_library->snapshotAiMetadata(sources);
+    if (before.isEmpty() || before.size() != sources.size()) {
+        emit finished(false, tr("Could not start an undo batch."));
+        return;
+    }
+    startWork(moves.size(), [moves, rows, before](Work &work) {
+        const auto label = moves.isEmpty() ? tr("AI: %n files tagged", nullptr, before.size())
+                                          : tr("AI: %n files", nullptr, before.size());
+        if (!work.begin(label, before))
+            return;
+        work.applyMetadata = rows;
+        if (moves.isEmpty()) {
+            work.success = tr("AI tags applied.");
+            return;
+        }
+        int renamed = 0;
+        for (const auto &[source, target] : moves) {
+            if (work.canceled->load()) {
+                work.errors.append(tr("Operation canceled."));
+                break;
+            }
+            const auto name = QFileInfo(target).fileName();
+            work.progress(name, false);
+            if (Vault::hasPendingPlateCopy(source)) {
+                work.errors.append(tr("Plate copy — collapse it in Cleanup first"));
+                work.progress(name, true);
+                continue;
+            }
+            // The review reserved this exact path. A newly occupied target must not change the approved name.
+            if (work.move(source, target, true))
+                ++renamed;
+            work.progress(name, true);
+        }
+        work.success = tr("AI: %n files renamed or moved", nullptr, renamed);
+    });
+}
+
 void Vault::undo()
 {
     startWork(1, [](Work &work) {
@@ -773,8 +880,12 @@ void Vault::undo()
         QString error;
         work.progress(batch.label, false);
         work.changes = work.journal->undo(batch.id, *work.trash, work.roots, &error);
-        if (!error.isEmpty())
+        if (!error.isEmpty()) {
             work.errors.append(error);
+        } else if (!batch.aiBefore.isEmpty()) {
+            work.undoMetadata = batch.aiBefore;
+            work.aiUndoBatch = batch.id;
+        }
         work.success = tr("Undid %1").arg(batch.label);
         for (qsizetype i = 0; i + 1 < work.changes.size(); i += 2)
             work.items.append(QVariantMap{{"from", work.changes.at(i)}, {"to", work.changes.at(i + 1)}});

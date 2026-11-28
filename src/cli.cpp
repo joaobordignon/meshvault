@@ -1,4 +1,5 @@
 #include "cli.h"
+#include "aitagger.h"
 #include "library.h"
 #include "launcher.h"
 #include "meshloader.h"
@@ -16,7 +17,10 @@
 #include <QSaveFile>
 #include <QTextStream>
 
+#include <algorithm>
 #include <utility>
+#include <termios.h>
+#include <unistd.h>
 
 namespace {
 
@@ -30,7 +34,7 @@ QJsonObject entryToJson(const LibraryEntry &e) {
     obj.insert("name", e.name);
     obj.insert("ext", e.ext);
     obj.insert("category", e.category);
-    obj.insert("tags", QJsonArray::fromStringList(e.tags));
+    obj.insert("tags", QJsonArray::fromStringList(e.allTags()));
     obj.insert("size", e.size);
     obj.insert("modified", e.modified.isValid() ? e.modified.toString(Qt::ISODate) : QString());
     obj.insert("triangles", e.triangles);
@@ -60,6 +64,10 @@ void printHelp(QTextStream &out) {
         << "  meshvault purge [--days N] [--dry-run] [--json]  " << tr("Purge expired trash") << '\n'
         << "  meshvault plan [--json]  " << tr("Preview cleanup changes") << '\n'
         << "  meshvault undo [--json]  " << tr("Undo the last file operation") << '\n'
+        << "  meshvault ai key [--remove]  " << tr("Save the NVIDIA key from standard input or remove the saved key") << '\n'
+        << "  meshvault ai status [--json]  " << tr("Show AI tagging status") << '\n'
+        << "  meshvault tag <file>... [--json]  " << tr("Preview AI suggestions") << '\n'
+        << "  meshvault tag --untagged [--limit N] [--apply] [--json]  " << tr("Tag untagged library files") << '\n'
         << "  meshvault skill install           Install the bundled agent skill\n"
         << "  meshvault --version               Print version\n"
         << "  meshvault help | --help           Show this help\n";
@@ -520,6 +528,183 @@ int handleFileWork(const QString &cmd, QStringList args, bool json, QTextStream 
     return success ? 0 : 1;
 }
 
+class StdinEcho {
+public:
+    StdinEcho() {
+        if (::tcgetattr(STDIN_FILENO, &m_previous) == 0) {
+            auto hidden = m_previous;
+            hidden.c_lflag &= ~ECHO;
+            m_changed = ::tcsetattr(STDIN_FILENO, TCSANOW, &hidden) == 0;
+        }
+    }
+
+    ~StdinEcho() {
+        if (m_changed)
+            ::tcsetattr(STDIN_FILENO, TCSANOW, &m_previous);
+    }
+
+    bool hidden() const { return m_changed; }
+
+private:
+    termios m_previous{};
+    bool m_changed = false;
+};
+
+int handleAi(const QString &command, QStringList args, bool json, QTextStream &out, QTextStream &err)
+{
+    args.removeAll("--json");
+    Library library;
+    Vault vault(&library);
+    Tagger tagger(&library, &vault);
+    const auto unexpected = [&](const QString &argument) {
+        err << tr("Unexpected argument: %1").arg(argument) << '\n';
+        return 1;
+    };
+    QString failure;
+    QEventLoop eventLoop;
+    QObject::connect(&tagger, &Tagger::failed, &eventLoop, [&](const QString &message) {
+        failure = message;
+        eventLoop.quit();
+    });
+
+    if (command == "ai") {
+        const auto action = args.isEmpty() ? QString() : args.takeFirst();
+        if (action == "status") {
+            if (!args.isEmpty())
+                return unexpected(args.first());
+            if (json) {
+                out << QJsonDocument(QJsonObject{{"hasKey", tagger.hasKey()}, {"model", tagger.model()},
+                                                  {"untagged", tagger.untaggedCount()}}).toJson();
+            } else {
+                out << tr("NVIDIA API key: %1").arg(tagger.hasKey() ? tr("set") : tr("missing")) << '\n'
+                    << tr("AI model: %1").arg(tagger.model()) << '\n'
+                    << tr("Untagged files: %1").arg(tagger.untaggedCount()) << '\n';
+            }
+            return 0;
+        }
+        if (action != "key")
+            return unexpected(action);
+        if (args == QStringList{"--remove"}) {
+            tagger.setApiKey({});
+        } else if (args.isEmpty()) {
+            QByteArray key;
+            QFile input;
+            if (!input.open(stdin, QIODevice::ReadOnly, QFileDevice::DontCloseHandle)) {
+                err << tr("Could not read the NVIDIA API key from standard input.") << '\n';
+                return 1;
+            }
+            {
+                StdinEcho echo;
+                if (::isatty(STDIN_FILENO) && !echo.hidden()) {
+                    err << tr("Could not disable terminal echo.") << '\n';
+                    return 1;
+                }
+                key = input.readLine(4098).trimmed();
+                if (echo.hidden())
+                    err << '\n';
+            }
+            if (key.isEmpty() || key.size() > 4096) {
+                err << tr("Provide an NVIDIA API key on standard input.") << '\n';
+                return 1;
+            }
+            tagger.setApiKey(QString::fromUtf8(key));
+        } else {
+            err << tr("Use standard input or --remove to manage the NVIDIA API key.") << '\n';
+            return 1;
+        }
+        if (!failure.isEmpty()) {
+            err << failure << '\n';
+            return 1;
+        }
+        out << (args.isEmpty() ? tr("NVIDIA API key saved.") : tr("Saved NVIDIA API key removed.")) << '\n';
+        return 0;
+    }
+
+    QStringList paths;
+    bool untagged = false, apply = false;
+    int limit = -1;
+    for (qsizetype index = 0; index < args.size(); ++index) {
+        const auto &arg = args.at(index);
+        if (arg == "--untagged") {
+            untagged = true;
+        } else if (arg == "--apply") {
+            apply = true;
+        } else if (arg == "--limit") {
+            bool valid = false;
+            limit = ++index < args.size() ? args.at(index).toInt(&valid) : -1;
+            if (!valid || limit <= 0) {
+                err << tr("The tagging limit must be a positive number.") << '\n';
+                return 1;
+            }
+        } else if (arg.startsWith('-')) {
+            return unexpected(arg);
+        } else {
+            paths.append(arg);
+        }
+    }
+    if ((untagged && !paths.isEmpty()) || (!untagged && (apply || limit != -1))) {
+        err << tr("Use --untagged with --apply or --limit, without file arguments.") << '\n';
+        return 1;
+    }
+    if (untagged) {
+        for (const auto &entry : library.entries()) {
+            if (!entry.aiTagged)
+                paths.append(entry.path);
+            if (paths.size() == limit)
+                break;
+        }
+    } else if (paths.isEmpty()) {
+        err << tr("A mesh file is required.") << '\n';
+        return 1;
+    }
+
+    QObject::connect(&tagger, &Tagger::progressChanged, &eventLoop, [&] {
+        if (!tagger.running())
+            eventLoop.quit();
+    });
+    if (!paths.isEmpty()) {
+        tagger.tagPaths(paths);
+        if (tagger.running())
+            eventLoop.exec();
+    }
+    if (!failure.isEmpty()) {
+        err << failure << '\n';
+        return 1;
+    }
+    const auto rows = tagger.suggestions();
+    bool ok = true;
+    for (const auto &value : rows) {
+        const auto row = value.toMap();
+        const auto problem = row.value("error").toString();
+        if (!problem.isEmpty()) {
+            err << tr("%1: %2").arg(row.value("path").toString(), problem) << '\n';
+            ok = false;
+        } else if (!json) {
+            out << row.value("currentName").toString() << " → " << row.value("targetName").toString()
+                << " [" << row.value("tags").toStringList().join(", ") << "]\n";
+        }
+    }
+    if (apply && std::any_of(rows.cbegin(), rows.cend(), [](const auto &value) {
+            return value.toMap().value("accepted").toBool();
+        })) {
+        QObject::connect(&vault, &Vault::finished, &eventLoop, [&](bool applied, const QString &message) {
+            if (!applied)
+                failure = message;
+            else if (!json)
+                out << message << '\n';
+            eventLoop.quit();
+        });
+        tagger.apply();
+        if (vault.busy())
+            eventLoop.exec();
+    }
+    if (json)
+        out << QJsonDocument(QJsonArray::fromVariantList(rows)).toJson();
+    if (!failure.isEmpty())
+        err << failure << '\n';
+    return ok && failure.isEmpty() ? 0 : 1;
+}
+
 int handleSkill(const QStringList &args, QTextStream &out, QTextStream &err) {
     if (args.isEmpty() || args.first() != "install") {
         err << "Usage: meshvault skill install\n";
@@ -564,7 +749,8 @@ int runCli(int argc, char *argv[]) {
     const QString cmd = QString::fromLocal8Bit(argv[1]);
     const bool fileWork = cmd == "export" || cmd == "trash" || cmd == "restore"
         || cmd == "purge" || cmd == "plan" || cmd == "undo";
-    if (!fileWork && cmd != "info" && cmd != "scan" && cmd != "list" && cmd != "thumb" && cmd != "apps" && cmd != "skill"
+    const bool ai = cmd == "ai" || cmd == "tag";
+    if (!fileWork && !ai && cmd != "info" && cmd != "scan" && cmd != "list" && cmd != "thumb" && cmd != "apps" && cmd != "skill"
         && cmd != "help" && cmd != "--help" && cmd != "-h" && cmd != "--version" && cmd != "-v") {
         return -1;
     }
@@ -591,6 +777,8 @@ int runCli(int argc, char *argv[]) {
     const QStringList tail = app.arguments().mid(2);
     const bool jsonOutput = tail.contains(QStringLiteral("--json"));
 
+    if (ai)
+        return handleAi(cmd, tail, jsonOutput, out, err);
     if (fileWork)
         return handleFileWork(cmd, tail, jsonOutput, out, err);
     if (cmd == "info")

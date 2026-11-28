@@ -8,6 +8,7 @@
 #include <QRegularExpression>
 #include <QSet>
 #include <QUrl>
+#include <QVariantMap>
 #include <QXmlStreamReader>
 #include <QtEndian>
 #if __has_include(<QtGui/private/qzipreader_p.h>)
@@ -668,26 +669,9 @@ public:
         if (!m_directory.read())
             return false;
 
-        QString rootPath = QStringLiteral("3D/3dmodel.model");
-        if (m_directory.find(QStringLiteral("_rels/.rels"))) {
-            const auto data = extract(QStringLiteral("_rels/.rels"));
-            QXmlStreamReader xml(data);
-            if (!xml.readNextStartElement() || xml.name() != u"Relationships")
-                return false;
-            while (xml.readNextStartElement()) {
-                const auto attributes = xml.attributes();
-                if (xml.name() == u"Relationship" && attributes.value("Type") ==
-                    u"http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel") {
-                    rootPath = partPath({}, attributes.value("Target").toString());
-                }
-                xml.skipCurrentElement();
-            }
-            while (!xml.atEnd())
-                xml.readNext();
-            if (xml.hasError())
-                return false;
-        }
-
+        const auto rootPath = mainModelPath();
+        if (rootPath.isEmpty())
+            return false;
         const auto root = model(rootPath);
         if (!root)
             return false;
@@ -741,9 +725,55 @@ public:
         return true;
     }
 
+    QVariantMap metadata()
+    {
+        if (!m_directory.read())
+            return {};
+        const auto path = mainModelPath();
+        const auto *entry = m_directory.find(path);
+        if (path.isEmpty() || !entry || entry->size > 256LL * 1024 * 1024)
+            return {};
+        const auto data = extract(path);
+        QXmlStreamReader xml(data);
+        QVariantMap values;
+        if (!xml.readNextStartElement() || xml.name() != u"model")
+            return values;
+        while (xml.readNextStartElement() && xml.name() == u"metadata") {
+            const auto field = xml.attributes().value("name").toString().section(':', -1).toLower();
+            const auto text = xml.readElementText().trimmed().left(256);
+            if ((field == "title" || field == "designer") && !text.isEmpty())
+                values.insert(field, text);
+        }
+        return values;
+    }
+
     bool limitExceeded() const { return m_limitExceeded; }
 
 private:
+    QString mainModelPath()
+    {
+        QString rootPath = QStringLiteral("3D/3dmodel.model");
+        if (m_directory.find(QStringLiteral("_rels/.rels"))) {
+            const auto data = extract(QStringLiteral("_rels/.rels"));
+            QXmlStreamReader xml(data);
+            if (!xml.readNextStartElement() || xml.name() != u"Relationships")
+                return {};
+            while (xml.readNextStartElement()) {
+                const auto attributes = xml.attributes();
+                if (xml.name() == u"Relationship" && attributes.value("Type") ==
+                    u"http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel") {
+                    rootPath = partPath({}, attributes.value("Target").toString());
+                }
+                xml.skipCurrentElement();
+            }
+            while (!xml.atEnd())
+                xml.readNext();
+            if (xml.hasError())
+                return {};
+        }
+        return rootPath;
+    }
+
     bool readSettings(QHash<int, SlicerObject> &settings)
     {
         const auto data = extract(QStringLiteral("Metadata/model_settings.config"));
@@ -1108,6 +1138,18 @@ MeshStats MeshLoader::statsWithShape(const QString &path, QByteArray &signature,
 MeshData MeshLoader::loadForShape(const QString &path)
 {
     return readSafely(path, false, true, true);
+}
+
+QVariantMap MeshLoader::threeMfMetadata(const QString &path)
+{
+    try {
+        QFile file(path);
+        if (file.open(QIODevice::ReadOnly) && file.size() <= MaxFileSize)
+            return ThreeMfReader(file).metadata();
+    } catch (const std::bad_alloc &) {
+        // Descriptive metadata is optional when memory is constrained.
+    }
+    return {};
 }
 
 QVector<MeshLoader::NamedMesh> MeshLoader::loadParts(const QString &path, QString *error)

@@ -22,6 +22,7 @@ Rectangle {
     signal renameRequested(string path)
     signal trashRequested(string path)
     signal exportStlRequested(string path, bool trashSource)
+    signal tagWithAiRequested(string path)
 
     color: "#141417"
     implicitHeight: mainColumn.implicitHeight
@@ -261,11 +262,33 @@ Rectangle {
                 }
             }
 
-            // Fixed-width right-side action group: [Export to STL ▾] · [✎ Rename] · [★] · [🗑] · [▸ Details]
+            // Fixed-width right-side action group: [✦ Tag with AI] · [Export to STL ▾] · [✎ Rename] · [★] · [🗑] · [▸ Details]
             RowLayout {
                 Layout.fillWidth: false
                 Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
                 spacing: 2
+
+                // Tag with AI (visible when tagger.hasKey)
+                ToolButton {
+                    visible: tagger.hasKey && root.source !== ""
+                    flat: true
+                    enabled: !tagger.running && !vault.busy
+                    implicitHeight: 24
+                    ToolTip.visible: hovered
+                    ToolTip.text: qsTr("Tag with AI")
+                    onClicked: root.tagWithAiRequested(root.source)
+                    contentItem: Text {
+                        leftPadding: 4; rightPadding: 4
+                        text: "✦ " + qsTr("Tag with AI")
+                        font.pixelSize: 11
+                        color: parent.enabled ? (parent.hovered ? theme.accent : "#dcdce2") : "#55555c"
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                    background: Rectangle {
+                        radius: Math.min(3, theme.radius)
+                        color: parent.hovered ? "#22222a" : "transparent"
+                    }
+                }
 
                 // Export to STL dropdown (only visible for .3mf files)
                 Item {

@@ -89,7 +89,10 @@ public:
     Q_INVOKABLE void trashFiles(const QStringList &paths);            // one batch
     Q_INVOKABLE void restore(const QStringList &trashIds);            // one batch
     Q_INVOKABLE void exportStl(const QString &threeMfPath, bool trashSource); // STLs beside it
-    Q_INVOKABLE void undo();                                         // last batch
+    Q_INVOKABLE void undo();
+    // Applies reviewed AI rows, including metadata-only rows.
+    void applyRenames(const QVariantList &rows);
+    static bool hasPendingPlateCopy(const QString &path);
     // CLI variants use the same worker and journal as the GUI actions.
     void exportStlTo(const QString &threeMfPath, const QString &directory, bool trashSource);
     void purgeOlderThan(int days);

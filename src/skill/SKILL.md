@@ -69,3 +69,22 @@ Use `trash list --json` to obtain the IDs for `restore`. Trash stays in
 MeshVault's own store. `purge --dry-run` lists the items eligible for permanent
 removal. The default retention is 10 days. `undo` reverses the last recorded
 file-operation batch.
+
+### Review AI names, tags and categories
+
+```sh
+meshvault ai status --json
+meshvault ai key
+meshvault ai key --remove
+meshvault tag <file>... --json
+meshvault tag --untagged --limit 10 --json
+meshvault tag --untagged --limit 10 --apply --json
+```
+
+`ai key` reads the key from standard input without terminal echo. Use a
+trusted prompt or secure input stream and keep the key out of command arguments.
+Status reports only whether a key is available. By default, tagging previews
+suggestions and sends a thumbnail and descriptive file context to NVIDIA.
+`--apply` stores accepted tags and categories and creates one undo batch for
+renames and moves. Index-only files can receive metadata. Use the desktop
+review screen when you need to edit or accept individual suggestions.

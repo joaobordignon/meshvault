@@ -17,7 +17,9 @@
 
 #include <QObject>
 #include <QStringList>
+#include <QSet>
 #include <QVariantList>
+#include <memory>
 
 class Library;
 class Vault;
@@ -53,7 +55,7 @@ class Tagger : public QObject {
     Q_PROPERTY(int total READ total NOTIFY progressChanged)
     Q_PROPERTY(QString status READ status NOTIFY progressChanged)
     // [{path, currentName, name, targetName, category, currentCategory,
-    //   project, tags, confidence, error, accepted, willMove, targetPath}]
+    //   project, tags, confidence, error, accepted, willMove, targetPath, canRename, renameNote}]
     Q_PROPERTY(QVariantList suggestions READ suggestions NOTIFY suggestionsChanged)
     Q_PROPERTY(int untaggedCount READ untaggedCount NOTIFY suggestionsChanged)
 
@@ -66,6 +68,8 @@ public:
     Tagger(Library *library, Vault *vault, const QString &configDir = {},
            const QString &dataDir = {}, const QString &endpoint = {},
            QObject *parent = nullptr);
+    Tagger(Library *library, Vault *vault, const QString &configDir, const QString &dataDir,
+           const QString &endpoint, QNetworkAccessManager *network, QObject *parent);
     ~Tagger() override;
 
     bool hasKey() const;
@@ -100,7 +104,15 @@ signals:
     void failed(const QString &message);   // e.g. "NVIDIA rejected the API key"
 
 private:
+    struct State;
+    void pump();
+    void sendRow(int row, const QByteArray &body, int rateRetries, int serverRetries);
+    void completeRow(int row, AiSuggestion suggestion);
+    QByteArray effectiveKey() const;
+    QVariantMap suggestionRow(int index, QSet<QString> &reserved) const;
+
     Library *m_library;
+    std::unique_ptr<State> m_state;
     Vault *m_vault;
     QString m_configDir, m_dataDir, m_endpoint, m_model, m_status;
     bool m_running = false;

@@ -6,6 +6,7 @@
 
 #include <QString>
 #include <QStringList>
+#include <QVariantMap>
 #include <QVector>
 #include <QVector3D>
 
@@ -62,6 +63,7 @@ struct NamedMesh { QString name; MeshData mesh; };
 // eyes, horns) must return false unless the part itself is symmetric.
 QByteArray shapeSignature(const MeshData &mesh);
 bool sameShape(const MeshData &a, const MeshData &b, double tolMm = 0.05);
+QVariantMap threeMfMetadata(const QString &path);
 QVector<NamedMesh> loadParts(const QString &path, QString *error = nullptr);
 
 }

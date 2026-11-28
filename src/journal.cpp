@@ -28,11 +28,11 @@ Journal::Journal(const QString &dataDir)
     load();
 }
 
-QString Journal::begin(const QString &label)
+QString Journal::begin(const QString &label, const QVariantList &aiBefore)
 {
     const auto id = QUuid::createUuid().toString(QUuid::WithoutBraces);
     const auto previous = m_batches;
-    m_batches.prepend({id, label, QDateTime::currentDateTimeUtc(), {}, false});
+    m_batches.prepend({id, label, QDateTime::currentDateTimeUtc(), {}, false, aiBefore});
     if (m_batches.size() > 200)
         m_batches.removeLast();
     if (!save()) {
@@ -66,7 +66,7 @@ bool Journal::record(const QString &batchId, const JournalOp &op, QString *error
 void Journal::commit(const QString &batchId)
 {
     const auto batch = std::find_if(m_batches.begin(), m_batches.end(), [&](const auto &item) {
-        return item.id == batchId && item.ops.isEmpty() && !item.undone;
+        return item.id == batchId && item.ops.isEmpty() && item.aiBefore.isEmpty() && !item.undone;
     });
     if (batch != m_batches.end()) {
         m_batches.erase(batch);
@@ -80,7 +80,7 @@ QStringList Journal::undo(const QString &batchId, Trash &trash, const QStringLis
         error->clear();
     QStringList moves;
     const auto batch = std::find_if(m_batches.begin(), m_batches.end(), [&](const auto &item) {
-        return item.id == batchId && !item.undone && !item.ops.isEmpty();
+        return item.id == batchId && !item.undone && (!item.ops.isEmpty() || !item.aiBefore.isEmpty());
     });
     if (batch == m_batches.end()) {
         if (error)
@@ -124,17 +124,36 @@ QStringList Journal::undo(const QString &batchId, Trash &trash, const QStringLis
 
         // Saving after each reversal makes partial undo resumable without repeating a rename or restore.
         batch->ops.removeLast();
-        batch->undone = batch->ops.isEmpty();
+        batch->undone = batch->ops.isEmpty() && batch->aiBefore.isEmpty();
         if (!save(error))
             break;
     }
     return moves;
 }
 
+bool Journal::finishAiUndo(const QString &batchId, QString *error)
+{
+    for (auto &batch : m_batches) {
+        if (batch.id != batchId || !batch.ops.isEmpty() || batch.aiBefore.isEmpty())
+            continue;
+        const auto before = batch.aiBefore;
+        batch.aiBefore.clear();
+        batch.undone = true;
+        if (save(error))
+            return true;
+        batch.aiBefore = before;
+        batch.undone = false;
+        return false;
+    }
+    if (error)
+        *error = tr("Undo batch was not found.");
+    return false;
+}
+
 JournalBatch Journal::lastUndoable() const
 {
     for (const auto &batch : m_batches) {
-        if (!batch.undone && !batch.ops.isEmpty())
+        if (!batch.undone && (!batch.ops.isEmpty() || !batch.aiBefore.isEmpty()))
             return batch;
     }
     return {};
@@ -151,7 +170,7 @@ void Journal::load()
         const auto row = value.toObject();
         JournalBatch batch{row.value("id").toString(), row.value("label").toString(),
                            QDateTime::fromString(row.value("at").toString(), Qt::ISODateWithMs),
-                           {}, row.value("undone").toBool()};
+                           {}, row.value("undone").toBool(), row.value("aiBefore").toArray().toVariantList()};
         if (batch.id.isEmpty())
             continue;
         for (const auto &opValue : row.value("ops").toArray()) {
@@ -161,7 +180,7 @@ void Journal::load()
                 batch.ops.append({JournalOp::Kind(kind), op.value("from").toString(),
                                   op.value("to").toString(), op.value("trashId").toString()});
         }
-        if (!batch.ops.isEmpty() || batch.undone)
+        if (!batch.ops.isEmpty() || !batch.aiBefore.isEmpty() || batch.undone)
             m_batches.append(batch);
     }
 }
@@ -175,7 +194,7 @@ bool Journal::save(QString *error) const
             ops.append(QJsonObject{{"kind", op.kind}, {"from", op.from}, {"to", op.to}, {"trashId", op.trashId}});
         }
         rows.append(QJsonObject{{"id", batch.id}, {"label", batch.label}, {"at", batch.at.toString(Qt::ISODateWithMs)},
-                                {"ops", ops}, {"undone", batch.undone}});
+                                {"ops", ops}, {"undone", batch.undone}, {"aiBefore", QJsonArray::fromVariantList(batch.aiBefore)}});
     }
     return FileOps::writeAtomic(QDir(m_dataDir).filePath("journal.json"), QJsonDocument(rows).toJson(), error);
 }

@@ -5,6 +5,7 @@
         <file alias="ViewerPane.qml">ViewerPane.qml</file>
         <file alias="InfoPanel.qml">InfoPanel.qml</file>
         <file alias="CleanupPane.qml">CleanupPane.qml</file>
+        <file alias="AiTagsPane.qml">AiTagsPane.qml</file>
         <file alias="TrashPane.qml">TrashPane.qml</file>
         <file alias="HelpOverlay.qml">HelpOverlay.qml</file>
         <file alias="i18n/en.json">i18n/en.json</file>

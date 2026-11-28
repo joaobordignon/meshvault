@@ -28,6 +28,9 @@ struct LibraryEntry {
     bool favorite = false;
     bool categoryManual = false;
     QByteArray shapeSignature;
+    QStringList customTags;
+    bool aiTagged = false;
+    QStringList allTags() const;
 };
 
 class Library : public QAbstractListModel {
@@ -117,6 +120,9 @@ public:
     Q_INVOKABLE QStringList userTags(const QString &path) const;
     void markAiTagged(const QString &path);
     bool aiTagged(const QString &path) const;
+    bool applyAiMetadata(const QVariantList &rows);
+    QVariantList snapshotAiMetadata(const QStringList &paths) const;
+    bool restoreAiMetadata(const QVariantList &rows);
 
     // Synchronous building blocks, used by scan(), the CLI, and tests.
     static QVector<LibraryEntry> scanDirectories(const QStringList &dirs, int maxFiles = 8000);
@@ -138,7 +144,7 @@ private:
     bool m_fileWorkActive = false;
     bool m_scanActive = false;
     void load();
-    void save() const;            // atomic: write beside, then rename
+    bool save() const;            // atomic: write beside, then rename
     void refilter();
     void warmThumbnails();
     void cancelThumbnailWarmup();
