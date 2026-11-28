@@ -291,6 +291,44 @@ private slots:
         geometry.setSource({});
         QCOMPARE(geometry.status(), MeshGeometry::Null);
         QVERIFY(geometry.vertexData().isEmpty());
+        // Let any completion from the dropped load or the empty future arrive:
+        // it must neither crash nor bring the old mesh back.
+        QTest::qWait(200);
+        QCOMPARE(geometry.status(), MeshGeometry::Null);
+        QVERIFY(geometry.vertexData().isEmpty());
+    }
+
+    // Cleanup moves files away while their previews are loading, so a source
+    // can vanish, change or clear many times before any load finishes.
+    void viewerGeometrySourceChurn()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto a = dir.filePath("a.stl");
+        const auto b = dir.filePath("b.stl");
+        QVERIFY(writeFile(a, binaryCube("a")));
+        QVERIFY(writeFile(b, binaryCube("b")));
+
+        MeshGeometry geometry;
+        for (int i = 0; i < 50; ++i) {
+            geometry.setSource(i % 2 ? a : b);
+            if (i % 3 == 0)
+                geometry.setSource({});
+            if (i % 5 == 0)
+                QCoreApplication::processEvents();
+        }
+        geometry.setSource({});
+        QTest::qWait(200);
+        QCOMPARE(geometry.status(), MeshGeometry::Null);
+
+        geometry.setSource(a);
+        QTRY_COMPARE(geometry.status(), MeshGeometry::Ready);
+        QFile::remove(a);
+        geometry.setSource(dir.filePath("gone.stl"));
+        QTRY_COMPARE(geometry.status(), MeshGeometry::Error);
+        geometry.setSource({});
+        QTest::qWait(100);
+        QCOMPARE(geometry.status(), MeshGeometry::Null);
     }
 };
 

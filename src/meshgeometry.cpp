@@ -55,7 +55,14 @@ QByteArray lineVertices(const QVector<float> &positions)
 MeshGeometry::MeshGeometry(QQuick3DObject *parent) : QQuick3DGeometry(parent)
 {
     connect(&m_watcher, &QFutureWatcher<MeshData>::finished, this, [this] {
-        m_data = m_watcher.result();
+        // A default QFuture counts as finished, so clearing the source makes
+        // the watcher report a "finished" load with no result; result() on it
+        // dereferences nothing. Only take a result from the load still wanted.
+        const QFuture<MeshData> future = m_watcher.future();
+        if (m_status != Loading || !future.isFinished() || future.isCanceled()
+            || future.resultCount() == 0)
+            return;
+        m_data = future.result();
         m_status = m_data.ok() ? Ready : Error;
         rebuild();
         emit statusChanged();
@@ -67,7 +74,8 @@ void MeshGeometry::setSource(const QString &source)
     if (source == m_source)
         return;
 
-    // Detaching the watcher drops pending notifications from the previous load.
+    // Detaching the watcher drops pending notifications from the previous load;
+    // the empty future it is left on is ignored by the finished handler.
     m_watcher.setFuture(QFuture<MeshData>());
     m_source = source;
     m_data = {};
