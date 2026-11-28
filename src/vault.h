@@ -36,10 +36,10 @@ struct PlanItem {
     //              mirror) → trash; `target` is kept and renamed to
     //              `keepAs` ("katana x3.stl"). Unselected by default.
     QString kind, path, target, reason;
-    QString keepAs;       // platecopy: new file name for `target`, same for every row of a group
-    QString group;        // platecopy: id shared by the rows of one part
     qint64 size = 0;
     bool selected = true;
+    QString keepAs;       // platecopy: new file name for `target`, same for every row of a group
+    QString group;        // platecopy: id shared by the rows of one part
 };
 
 class Vault : public QObject {
