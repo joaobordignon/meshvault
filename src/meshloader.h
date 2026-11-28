@@ -48,6 +48,18 @@ MeshStats stats(const QString &path);
 // applied, for the STL exporter. `name` is the object's name attribute or
 // "Object <id>". Other formats return one part named after the file.
 struct NamedMesh { QString name; MeshData mesh; };
+
+// v2 phase 2.1 (codex): "is this the same part?" for plate copies.
+// shapeSignature: cheap, rotation- and translation-invariant, but
+// handedness-aware key (triangle count + PCA extents + volume, coarsely
+// rounded) used to find candidates; empty for unreadable meshes.
+// sameShape: the real check. Aligns both meshes to their right-handed
+// PCA frames (trying the 4 proper sign flips, never a reflection), then
+// requires every vertex of each to be within tolMm of the other's surface
+// vertices (nearest-vertex, grid-bucketed). Mirror pairs (left/right
+// eyes, horns) must return false unless the part itself is symmetric.
+QByteArray shapeSignature(const MeshData &mesh);
+bool sameShape(const MeshData &a, const MeshData &b, double tolMm = 0.05);
 QVector<NamedMesh> loadParts(const QString &path, QString *error = nullptr);
 
 }

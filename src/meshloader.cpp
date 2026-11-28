@@ -1104,3 +1104,7 @@ QVector<MeshLoader::NamedMesh> MeshLoader::loadParts(const QString &path, QStrin
         *error = data.stats.error;
     return data.ok() ? parts : QVector<NamedMesh>();
 }
+
+// Stubs — codex implements (phase 2.1).
+QByteArray MeshLoader::shapeSignature(const MeshData &) { return {}; }
+bool MeshLoader::sameShape(const MeshData &, const MeshData &, double) { return false; }

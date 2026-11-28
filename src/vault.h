@@ -32,7 +32,12 @@ struct PlanItem {
     // export:      3MF → STLs in `target` dir, then 3MF to trash
     // duplicate:   trash this copy; `target` is the copy that's kept
     // placeholder: MakerWorld "MW 1.0" stub / unreadable tiny file → trash
+    // platecopy:   same part as `target` (moved/rotated on the plate, never a
+    //              mirror) → trash; `target` is kept and renamed to
+    //              `keepAs` ("katana x3.stl"). Unselected by default.
     QString kind, path, target, reason;
+    QString keepAs;       // platecopy: new file name for `target`, same for every row of a group
+    QString group;        // platecopy: id shared by the rows of one part
     qint64 size = 0;
     bool selected = true;
 };
