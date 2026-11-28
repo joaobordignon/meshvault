@@ -80,3 +80,15 @@ client). Antigravity: QML UI and the online tab. Hermes is not on this one.
   older than 10 days" (= purge). Purge also runs at startup.
 - Ctrl+Z undoes the last batch (rename, trash, export, cleanup), with a
   toast "… · Undo".
+
+## Phase 3 details (contract: src/aitagger.h, `tagger` in QML)
+- Model: nvidia/nemotron-3.5-super-vl-120b-a12b on integrate.api.nvidia.com
+  (configurable). Key from $NVIDIA_API_KEY or ~/.config/meshvault/nvidia-key
+  (0600, set from the UI or `meshvault ai key` reading stdin).
+- Input per file: 512 px thumbnail + name, relative path, sibling names,
+  dims, triangles, 3MF metadata. Output: clean name, category, project,
+  3–8 tags, confidence. Cached by path+size+mtime+model.
+- Review screen ("AI names & tags"): current → suggested, editable, accept
+  per row. Apply = tags/category (metadata) + one undoable Vault batch for
+  renames (modifiable files) and moves out of <root>/Unsorted.
+- Plate-copy " xN" suffixes and extensions are preserved on rename.

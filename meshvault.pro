@@ -1,4 +1,4 @@
-QT += core gui gui-private qml quick quickcontrols2 quick3d concurrent dbus
+QT += core gui gui-private qml quick quickcontrols2 quick3d concurrent dbus network
 
 CONFIG += c++17 release
 TARGET = meshvault
@@ -17,6 +17,7 @@ HEADERS += \
     src/journal.h \
     src/exporter.h \
     src/vault.h \
+    src/aitagger.h \
     src/theme.h \
     src/translator.h
 
@@ -34,6 +35,7 @@ SOURCES += \
     src/journal.cpp \
     src/exporter.cpp \
     src/vault.cpp \
+    src/aitagger.cpp \
     src/theme.cpp \
     src/translator.cpp
 

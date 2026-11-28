@@ -1,4 +1,4 @@
-QT += core gui gui-private qml quick quickcontrols2 quick3d concurrent dbus testlib
+QT += core gui gui-private qml quick quickcontrols2 quick3d concurrent dbus network testlib
 CONFIG += c++17 testcase
 TARGET = meshvault_tests
 TEMPLATE = app

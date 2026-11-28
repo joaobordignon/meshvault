@@ -1198,3 +1198,9 @@ void Library::addPaths(const QStringList &paths) {
         refilter();
     }
 }
+
+// Stubs — codex implements (phase 3).
+void Library::setTags(const QString &, const QStringList &) {}
+QStringList Library::userTags(const QString &) const { return {}; }
+void Library::markAiTagged(const QString &) {}
+bool Library::aiTagged(const QString &) const { return false; }

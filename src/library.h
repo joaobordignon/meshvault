@@ -108,6 +108,16 @@ public:
     void removePaths(const QStringList &paths);     // trashed
     void addPaths(const QStringList &paths);        // created/restored; stats on the spot
 
+    // --- v2 phase 3 (codex): user/AI tags, persisted in config.json
+    // ("tags": {path: [...]}, follows moves like favorites). The TagsRole
+    // and search see auto tags + these, de-duplicated. aiTagged: has an
+    // applied AI suggestion (for Tagger::untaggedCount and an "is:ai"
+    // search flag).
+    Q_INVOKABLE void setTags(const QString &path, const QStringList &tags);
+    Q_INVOKABLE QStringList userTags(const QString &path) const;
+    void markAiTagged(const QString &path);
+    bool aiTagged(const QString &path) const;
+
     // Synchronous building blocks, used by scan(), the CLI, and tests.
     static QVector<LibraryEntry> scanDirectories(const QStringList &dirs, int maxFiles = 8000);
     static QString categorize(const QString &path, QStringList *tags = nullptr);
